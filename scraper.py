@@ -2,6 +2,7 @@
 """Export SkyBuy search results to the supplied Shopify-style CSV format."""
 
 import argparse
+import base64
 import csv
 import json
 import math
@@ -370,13 +371,12 @@ def parse_product_page(markup: str) -> dict[str, Any] | None:
                 continue
             attributes = item.get("variant")
             variant = dict(attributes) if isinstance(attributes, dict) else {}
-            variant.update(
-                {
-                    key: item[key]
-                    for key in ("sku", "stock_qty", "regular_price", "sale_price", "image")
-                    if item.get(key) is not None
-                }
-            )
+            for key in ("sku", "stock_qty", "image"):
+                if item.get(key) is not None:
+                    variant[key] = item[key]
+            price = first_present(item.get("sale_price"), item.get("regular_price"))
+            if price is not None:
+                variant["price"] = price
             variants.append(variant)
     if product_data and product_data.get("code"):
         meta.setdefault("product:id", str(product_data["code"]))
@@ -506,7 +506,7 @@ def fetch_product_details(
             raise ScrapeError("SkyBuy product URL must use the SkyBuy HTTPS site.")
         path_code = parsed_url.path.rsplit("/", 1)[-1]
     else:
-        path_code = code if code.startswith("abb-") else f"abb-{code}"
+        path_code = _product_page_code(code)
         url = f"{SITE_URL}/product/{urllib.parse.quote(path_code, safe='-')}"
     request = urllib.request.Request(
         url,
@@ -528,14 +528,30 @@ def fetch_product_details(
                 if not product_id:
                     product_id = (details.get("product_data") or {}).get("code")
                 if product_id:
-                    description_markup = fetch_description_html(product_id, timeout)
-                    if description_markup:
-                        description, images = parse_description_markup(description_markup)
-                        details["description"] = description or details["description"]
-                        details["description_html"] = description_markup
-                        details["images"].extend(
-                            image for image in images if image not in details["images"]
+                    try:
+                        description_markup = fetch_description_html(
+                            str(product_id), timeout
                         )
+                    except ScrapeError as error:
+                        print(
+                            f"Warning: Could not fetch description for SKU "
+                            f"{code}: {error}",
+                            file=sys.stderr,
+                        )
+                    else:
+                        if description_markup:
+                            description, images = parse_description_markup(
+                                description_markup
+                            )
+                            details["description"] = (
+                                description or details["description"]
+                            )
+                            details["description_html"] = description_markup
+                            details["images"].extend(
+                                image
+                                for image in images
+                                if image not in details["images"]
+                            )
             return details
         except urllib.error.HTTPError as error:
             if error.code == 404:
@@ -554,6 +570,16 @@ def fetch_product_details(
     return None
 
 
+def _product_page_code(code: str) -> str:
+    """Translate a numeric catalog code to SkyBuy's obfuscated page code."""
+    if code.startswith("sky-"):
+        return code
+    numeric_code = code.removeprefix("abb-")
+    if not numeric_code.isdigit():
+        return code if code.startswith("abb-") else f"abb-{code}"
+    return "abb-0" + "".join(str((int(digit) + 5) % 10) for digit in numeric_code)
+
+
 def fetch_description_html(product_id: str, timeout: float) -> str:
     """Fetch the product's public long-description HTML."""
     url = (
@@ -567,6 +593,7 @@ def fetch_description_html(product_id: str, timeout: float) -> str:
             "Origin": SITE_URL,
             "Referer": f"{SITE_URL}/",
             "User-Agent": USER_AGENT,
+            "bcode": _skybuy_bcode(product_id),
         },
     )
 
@@ -595,6 +622,12 @@ def fetch_description_html(product_id: str, timeout: float) -> str:
         time.sleep(2**attempt)
 
     return ""
+
+
+def _skybuy_bcode(product_code: str) -> str:
+    """Encode the product code into the header SkyBuy's description API expects."""
+    encoded = base64.b64encode(product_code.lower().encode("utf-8")).decode("ascii")
+    return (encoded[:1] + str(len(product_code) % 9) + encoded[1:])[::-1]
 
 
 def parse_description_markup(markup: str) -> tuple[str, list[str]]:

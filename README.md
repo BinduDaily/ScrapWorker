@@ -19,6 +19,11 @@ requests each product page to collect its extra images, specifications,
 variants, description (when exposed), and SEO metadata. `--skip-details`
 disables those extra requests. `--workers` controls concurrent requests (1–8,
 default 4). Respect SkyBuy's terms and avoid excessive repeated runs.
+The detail parser supports SkyBuy's current Next.js embedded product payload,
+including specification dictionaries, variant SKUs/prices/stock, and gallery
+images. Numeric search codes are translated to SkyBuy's obfuscated product
+page route automatically. A valid `product_url`, `url`, or `href` supplied
+with a product record is preferred.
 
 The export includes product name, descriptions, product URL, all available
 images, specifications, variants, category, brand, MOQ, rating, seller badges,
@@ -47,10 +52,9 @@ python3 -m unittest
 ## Sync to CN2BD
 
 `sync_cn2bd.py` fetches SkyBuy product data, opens a visible Selenium-controlled
-Chrome window, and lets you sign in to CN2BD yourself. Credentials are not passed
-to the script or stored. After sign-in, it checks categories and SKUs and creates
-missing categories and products. It is intentionally create-only: existing SKUs
-stop the run rather than being updated or overwritten.
+Chrome window, and signs in to CN2BD manually unless credentials are supplied by
+either manager. It creates missing categories and products, skips existing SKUs
+and duplicate slugs, and never updates or overwrites existing products.
 
 Install the browser automation dependency and run, for example:
 
@@ -63,7 +67,7 @@ python sync_cn2bd.py --keyword "sneakers" --limit 20 --max-products 3
 
 `--max-products 3` caps the number of products processed by the worker, even if
 more products are fetched. Omit it for all fetched products. The worker waits up
-to 300 seconds for manual sign-in in Selenium's Chrome window; change this with
+to 300 seconds for sign-in in Selenium's Chrome window; change this with
 `--login-timeout`. `--export-only` writes the fetched rows as JSON instead of
 opening Selenium; the output path must not already exist. SkyBuy `Price` maps to
 `form.base_price_bdt`; `Original Price` maps to `form.compare_at_price_bdt`.
@@ -78,12 +82,87 @@ Chrome must be installed. The owner panel's category and product list pages must
 expose a search field inside their table. The script does not use CN2BD's global
 search to check categories or SKUs. If a browser action fails, the error
 identifies the SKU and the form step where Selenium stopped.
+The scraper fetches the long description through SkyBuy's product-description
+API using the product code and the header required by SkyBuy's current frontend.
+The full description is copied into CN2BD and verified when SkyBuy provides it.
+If the source description or a product detail page is unavailable, the worker
+warns, leaves only that field blank, and continues with the remaining available
+product data; an optional missing field does not stop the upload queue.
+Rows missing CN2BD-required product values are reported and skipped individually,
+so later valid products in the same queue are still attempted.
 The scraper merges listing and detail-page images, collects product-page
 specifications and variants, and includes every available specification in the
 CN2BD specifications repeater. Variant selling prices are mapped into a
-matching CN2BD variant price field when provided by the source; if the source
-provides a variant price but the form has no price field, the worker stops
-instead of silently dropping that price. Existing SKU matches stop before
-creation. CN2BD's "slug has already been taken" validation is also treated as a
-duplicate product and stops the run; the worker does not change the slug or
-retry.
+matching CN2BD variant price field when provided by the source; if the form has
+no price field, the worker warns and skips only that price while continuing to
+fill the rest of the variant. Existing SKU matches and CN2BD's
+"slug has already been taken" response are logged and skipped so later products
+can continue. The worker does not change a duplicate slug or retry it.
+Category lookup reuses an existing exact-name category regardless of its
+current parent. The worker applies the source parent-child path only when
+creating categories that do not already exist.
+Each product is attempted independently: a product or category failure is
+recorded immediately and the worker continues when the CN2BD browser session
+can be recovered. Partial failures produce a nonzero worker result while
+retaining per-product outcomes for retry. Cancellation finishes the current
+product before stopping.
+
+## Worker manager interface
+
+Start the local manager with:
+
+```bash
+.venv/bin/python worker_ui.py
+```
+
+Open the printed `http://127.0.0.1:8765` address in VS Code's Simple Browser.
+Enter the SkyBuy source URL, search keyword, CN2BD owner URL, and optional
+sign-in details in the top connection bar. Search
+results show each product's image, title, price, and MOQ. The full-width
+results, fetched-products, and upload-queue tables are separate tabs with
+independent filters and pagination; switching tabs preserves selections.
+The side navigation switches between the workflow, numeric limits, and
+activity/error log. Failed or unfinished products remain in the queue, where
+they can be retried; **Cancel after current** stops safely between products.
+Web thumbnails are served through a local endpoint restricted to HTTPS images
+from SkyBuy's product-image CDN.
+Select no more products than the **Fetch number**, then fetch details; only
+those selected products are fetched. Move reviewed products into the upload
+queue, then upload selected queued rows. The manager enforces fetch/create
+limits and shows live progress/output. Optional CN2BD
+username/password fields are cleared after upload begins, never saved, and sent
+to the worker over stdin rather than command arguments. Leave both blank to
+sign in manually in Selenium's visible Chrome window. The manager listens only
+on localhost and only accepts SkyBuy and CN2BD URLs.
+Search, fetch, and upload progress is shown in a progress bar and in the verbose
+live output. **Reset tables** clears the current result/fetched/upload tables
+without deleting the live output. Failures are appended with timestamps and
+captured diagnostic output to `worker_errors.log` beside the scripts; the live
+output shows the path to the saved error log.
+
+## Native desktop manager
+
+For a desktop window instead of a browser page, install the listed Python
+dependencies and run:
+
+```bash
+.venv/bin/python worker_desktop.py
+```
+
+The native Qt manager puts source/destination URLs and optional sign-in details
+in the top bar, with workflow, settings, and activity/error pages in a side
+navigation. The workflow uses full-width tabs for SkyBuy results, fetched
+products, and the upload queue. Each table has its own filter and pagination,
+and changing tabs preserves its selection. A compact summary keeps processed,
+uploaded, failed, and queued counts visible. **Reset tables** clears the
+current tables without deleting live output.
+Thumbnails, price, MOQ, and image/specification/variant counts remain visible.
+Fetch/create limits are enforced by the shared worker controller. Failures are
+recorded in the same persistent `worker_errors.log`.
+
+The desktop manager uses the same optional credential handling as the web
+manager. Both fields must be supplied together. They are not saved or put in
+process arguments; the password field is cleared after starting the upload and
+the credentials are passed to the worker through a private stdin pipe. If both
+fields are blank, sign in manually in Chrome. Any additional sign-in challenge
+must still be completed in the visible Selenium-controlled Chrome window.

@@ -9,6 +9,20 @@ import scraper
 
 
 class ScraperTests(unittest.TestCase):
+    def test_numeric_product_code_maps_to_skybuy_product_route(self) -> None:
+        self.assertEqual(
+            scraper._product_page_code("1038717608943"),
+            "abb-06583262153498",
+        )
+        self.assertEqual(
+            scraper._product_page_code("747848841726"),
+            "abb-0292393396271",
+        )
+        self.assertEqual(
+            scraper._product_page_code("sky-abc123"),
+            "sky-abc123",
+        )
+
     def test_product_mapping_matches_csv_columns(self) -> None:
         product = {
             "code": 12345,
@@ -143,6 +157,7 @@ class ScraperTests(unittest.TestCase):
         ])
         self.assertEqual(details["variants"][0]["Color"], "Blue")
         self.assertEqual(details["variants"][0]["sku"], "VAR-1")
+        self.assertEqual(details["variants"][0]["price"], 165)
 
     def test_product_page_fields_and_brand_category_overrides(self) -> None:
         product = {
@@ -257,6 +272,62 @@ class ScraperTests(unittest.TestCase):
 
         self.assertEqual(description, "Useful shoe details")
         self.assertEqual(images, ["https://example.com/detail.jpg"])
+
+    def test_description_request_sends_the_bcode_header(self) -> None:
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def read(self):
+                return b'{"result":"<p>Source description</p>"}'
+
+        product_code = "abb-974472493914"
+        with patch(
+            "scraper.urllib.request.urlopen", return_value=FakeResponse()
+        ) as urlopen:
+            description = scraper.fetch_description_html(product_code, 20)
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.get_header("Bcode"), scraper._skybuy_bcode(product_code))
+        self.assertEqual(
+            request.full_url,
+            "https://api.skybuybd.com/v1/customer/description/"
+            "abb-974472493914",
+        )
+        self.assertEqual(description, "<p>Source description</p>")
+
+    def test_description_api_failure_does_not_discard_product_details(self) -> None:
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def read(self):
+                return b"<html>product page</html>"
+
+        details = {
+            "description": "",
+            "images": [],
+            "metadata": {"product:id": "abb-974472493914"},
+            "product_data": {"code": "abb-974472493914"},
+        }
+        with (
+            patch("scraper.urllib.request.urlopen", return_value=FakeResponse()),
+            patch("scraper.parse_product_page", return_value=details),
+            patch(
+                "scraper.fetch_description_html",
+                side_effect=scraper.ScrapeError("description API unavailable"),
+            ),
+        ):
+            result = scraper.fetch_product_details({"code": "974472493914"}, 20)
+
+        self.assertIs(result, details)
+        self.assertEqual(result["description"], "")
 
     def test_csv_uses_exact_header_order(self) -> None:
         product = {"code": 1, "title": "Test"}

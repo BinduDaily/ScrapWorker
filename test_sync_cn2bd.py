@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -70,19 +70,19 @@ class SyncTests(unittest.TestCase):
             [{"Size": "42", "Price": "1000", "Quantity": "5"}],
         )
 
-    def test_build_rows_stops_when_detail_pages_are_unavailable(self) -> None:
+    def test_build_rows_uses_listing_when_detail_pages_are_unavailable(self) -> None:
         product = {"code": 123, "title": "Running shoe", "price": 1200}
         with (
             patch("scraper.fetch_products", return_value=[product]),
             patch("scraper.fetch_product_details_batch", return_value=[None]),
         ):
-            with self.assertRaisesRegex(
-                sync_cn2bd.SyncError,
-                "Refusing to sync incomplete product data",
-            ):
-                sync_cn2bd.build_rows(
-                    "shoes", 1, 4, 20, None, None, False
-                )
+            rows = sync_cn2bd.build_rows(
+                "shoes", 1, 4, 20, None, None, False
+            )
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Product Name"], "Running shoe")
+        self.assertEqual(rows[0]["Description"], "")
 
     def test_category_path_uses_source_parent_and_search_child(self) -> None:
         self.assertEqual(
@@ -111,6 +111,26 @@ class SyncTests(unittest.TestCase):
             sync_cn2bd._find_table_search(driver, By)
         self.assertTrue(driver.selectors)
         self.assertTrue(all(selector.startswith(".fi-ta ") for selector in driver.selectors))
+
+    def test_table_search_uses_single_unlabeled_visible_text_input(self) -> None:
+        class FakeSearch:
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+        search = FakeSearch()
+
+        class FakeDriver:
+            def find_elements(self, _by, selector):
+                if selector.endswith(
+                    "input:not([type='hidden']):not([type='checkbox'])"
+                ):
+                    return [search]
+                return []
+
+        self.assertIs(sync_cn2bd._find_table_search(FakeDriver(), By), search)
 
     def test_table_search_replaces_text_without_clear_event(self) -> None:
         events = []
@@ -218,6 +238,59 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(search.value, "sneakers")
         self.assertIn("input-event-fallback", events)
 
+    def test_table_search_waits_for_late_rendered_control(self) -> None:
+        class FakeSearch:
+            value = ""
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def get_attribute(self, name):
+                return self.value if name == "value" else None
+
+            def click(self):
+                pass
+
+            def send_keys(self, *values):
+                self.value = "".join(values)
+
+        search = FakeSearch()
+        lookups = 0
+
+        class FakeDriver:
+            def find_elements(self, _by, _selector):
+                nonlocal lookups
+                lookups += 1
+                return [search] if lookups > 4 else []
+
+        driver = FakeDriver()
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                for _ in range(10):
+                    result = condition(driver)
+                    if result:
+                        return result
+                raise TimeoutError
+
+        result = sync_cn2bd._fill_table_search(
+            driver,
+            "PRD-613639573822",
+            By,
+            type("Stale", (Exception,), {}),
+            FakeWait,
+            TimeoutError,
+        )
+
+        self.assertIs(result, search)
+        self.assertEqual(search.value, "PRD-613639573822")
+
     def test_missing_categories_are_created_before_each_product(self) -> None:
         events = []
         driver = type(
@@ -249,8 +322,8 @@ class SyncTests(unittest.TestCase):
                 driver.current_url = "https://cn2bd.com/owner"
                 return condition(driver)
 
-        def fake_search(_driver, _url, term, *_args):
-            events.append(("search", term))
+        def fake_search(_driver, _url, term, *_args, **kwargs):
+            events.append(("search", term, kwargs.get("expected_parent")))
             return False
 
         def fake_create_category(_driver, name, parent, _parts):
@@ -272,6 +345,7 @@ class SyncTests(unittest.TestCase):
             "Category": "Shoes",
             "SKU": "PRD-1",
             "Product Name": "Sneaker",
+            "Price": "BDT 100.00",
         }
 
         with (
@@ -290,14 +364,424 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(
             events,
             [
-                ("search", "Shoes"),
+                ("search", "Shoes", None),
                 ("create-category", "Shoes", None),
-                ("search", "Sneakers"),
+                ("search", "Sneakers", None),
                 ("create-category", "Sneakers", "Shoes"),
-                ("search", "PRD-1"),
+                ("search", "PRD-1", None),
                 ("create-product", "PRD-1", "Sneakers"),
             ],
         )
+
+    def test_existing_category_is_reused_when_reached_under_another_parent(self) -> None:
+        events = []
+        canvas_searches = 0
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "current_url": "",
+                "get": lambda self, url: setattr(self, "current_url", url),
+                "quit": lambda self: None,
+            },
+        )()
+
+        class FakeOptions:
+            def add_argument(self, _argument):
+                pass
+
+        class FakeWebDriver:
+            ChromeOptions = FakeOptions
+
+            @staticmethod
+            def Chrome(options):
+                return driver
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                driver.current_url = "https://cn2bd.com/owner"
+                return condition(driver)
+
+        def fake_search(_driver, _url, term, *_args, **kwargs):
+            nonlocal canvas_searches
+            events.append(("search", term, kwargs.get("expected_parent")))
+            if term == "Canvas shoes":
+                canvas_searches += 1
+                return canvas_searches == 2
+            return False
+
+        def fake_create_category(_driver, name, parent, _parts):
+            events.append(("create-category", name, parent))
+
+        def fake_create_product(_driver, row, category, _timeout, _parts):
+            events.append(("create-product", row["SKU"], category))
+
+        parts = (
+            FakeWebDriver,
+            object(),
+            object(),
+            type("Stale", (Exception,), {}),
+            type("Timeout", (Exception,), {}),
+            type("WebDriverError", (Exception,), {}),
+            FakeWait,
+        )
+        rows = [
+            {
+                "Category": "Men's sneakers",
+                "SKU": "PRD-MEN",
+                "Product Name": "Men's canvas shoe",
+                "Price": "BDT 100.00",
+            },
+            {
+                "Category": "Women's casual shoes",
+                "SKU": "PRD-WOMEN",
+                "Product Name": "Women's canvas shoe",
+                "Price": "BDT 100.00",
+            },
+        ]
+
+        with (
+            patch("sync_cn2bd._selenium_components", return_value=parts),
+            patch("sync_cn2bd._search_index", side_effect=fake_search),
+            patch("sync_cn2bd._create_category", side_effect=fake_create_category),
+            patch("sync_cn2bd._create_product", side_effect=fake_create_product),
+            redirect_stdout(StringIO()),
+        ):
+            sync_cn2bd.run_sync(rows, "canvas shoes")
+
+        self.assertEqual(canvas_searches, 2)
+        self.assertEqual(
+            [event for event in events if event[0] == "create-category"],
+            [
+                ("create-category", "Men's sneakers", None),
+                ("create-category", "Canvas shoes", "Men's sneakers"),
+                ("create-category", "Women's casual shoes", None),
+            ],
+        )
+        self.assertIn(
+            ("search", "Canvas shoes", None),
+            events,
+        )
+        self.assertEqual(
+            [event for event in events if event[0] == "create-product"],
+            [
+                ("create-product", "PRD-MEN", "Canvas shoes"),
+                ("create-product", "PRD-WOMEN", "Canvas shoes"),
+            ],
+        )
+
+    def test_existing_skus_and_slug_conflicts_are_skipped(self) -> None:
+        events = []
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "current_url": "",
+                "get": lambda self, url: setattr(self, "current_url", url),
+                "quit": lambda self: None,
+            },
+        )()
+
+        class FakeOptions:
+            def add_argument(self, _argument):
+                pass
+
+        class FakeWebDriver:
+            ChromeOptions = FakeOptions
+
+            @staticmethod
+            def Chrome(options):
+                return driver
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                driver.current_url = "https://cn2bd.com/owner"
+                return condition(driver)
+
+        def fake_search(_driver, _url, term, *_args, **_kwargs):
+            return term == "PRD-EXISTS"
+
+        def fake_create_product(_driver, row, _category, _timeout, _parts):
+            events.append(row["SKU"])
+            if row["SKU"] == "PRD-SLUG":
+                raise sync_cn2bd.SyncError(
+                    "Product SKU 'PRD-SLUG' was not created: slug as already taken."
+                )
+
+        parts = (
+            FakeWebDriver,
+            object(),
+            object(),
+            type("Stale", (Exception,), {}),
+            type("Timeout", (Exception,), {}),
+            type("WebDriverError", (Exception,), {}),
+            FakeWait,
+        )
+        rows = [
+            {
+                "Category": "Shoes",
+                "SKU": sku,
+                "Product Name": sku,
+                "Price": "BDT 100.00",
+            }
+            for sku in ("PRD-EXISTS", "PRD-SLUG", "PRD-CREATED")
+        ]
+        output = StringIO()
+        with (
+            patch("sync_cn2bd._selenium_components", return_value=parts),
+            patch("sync_cn2bd._search_index", side_effect=fake_search),
+            patch("sync_cn2bd._create_category"),
+            patch("sync_cn2bd._create_product", side_effect=fake_create_product),
+            redirect_stdout(output),
+        ):
+            sync_cn2bd.run_sync(rows, "sneakers")
+
+        self.assertEqual(events, ["PRD-SLUG", "PRD-CREATED"])
+        self.assertIn("Skipping existing product SKU: PRD-EXISTS", output.getvalue())
+        self.assertIn("skipped 2 duplicate product(s)", output.getvalue())
+
+    def test_category_parent_column_is_read_for_link_verification(self) -> None:
+        class FakeCell:
+            def __init__(self, text):
+                self.text = text
+
+            def get_attribute(self, _name):
+                return None
+
+        class FakeTable:
+            def find_elements(self, _by, selector):
+                if selector == "thead th":
+                    return [FakeCell("Category"), FakeCell("Parent Category")]
+                return []
+
+        class FakeRow:
+            def find_elements(self, _by, selector):
+                if selector == "td":
+                    return [FakeCell("Men's sneakers"), FakeCell("Men's shoes")]
+                return []
+
+            def get_attribute(self, _name):
+                return None
+
+        class FakeDriver:
+            def find_elements(self, _by, selector):
+                return [FakeTable()] if selector == "table" else []
+
+        self.assertEqual(
+            sync_cn2bd._category_parent_name(FakeDriver(), FakeRow(), By),
+            "men s shoes",
+        )
+
+    def test_category_lookup_matches_name_and_expected_parent(self) -> None:
+        class FakeCell:
+            def __init__(self, text):
+                self.text = text
+
+            def get_attribute(self, _name):
+                return None
+
+        class FakeTable:
+            text = "Category Parent Category"
+
+            def find_elements(self, _by, selector):
+                if selector == "thead th":
+                    return [FakeCell("Category"), FakeCell("Parent Category")]
+                return []
+
+        class FakeRow:
+            def find_elements(self, _by, selector):
+                return (
+                    [FakeCell("Men's sneakers"), FakeCell("Men's shoes")]
+                    if selector == "td"
+                    else []
+                )
+
+            def get_attribute(self, _name):
+                return None
+
+        table = FakeTable()
+        row = FakeRow()
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "current_url": "",
+                "get": lambda self, url: setattr(self, "current_url", url),
+                "find_elements": lambda self, _by, selector: (
+                    [table]
+                    if selector == "table"
+                    else [row]
+                    if selector == "table tbody tr"
+                    else []
+                ),
+                "find_element": lambda self, _by, _selector: FakeCell("Category list"),
+            },
+        )()
+
+        class FakeSearch:
+            def send_keys(self, *_keys):
+                pass
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                return condition(driver)
+
+        with (
+            patch("sync_cn2bd._fill_table_search", return_value=FakeSearch()),
+            redirect_stdout(StringIO()),
+        ):
+            self.assertTrue(
+                sync_cn2bd._search_index(
+                    driver,
+                    "https://cn2bd.com/owner/categories",
+                    "Men's sneakers",
+                    By,
+                    type("Stale", (Exception,), {}),
+                    FakeWait,
+                    TimeoutError,
+                    expected_parent="Men's shoes",
+                )
+            )
+            with self.assertRaisesRegex(sync_cn2bd.SyncError, "expected parent"):
+                sync_cn2bd._search_index(
+                    driver,
+                    "https://cn2bd.com/owner/categories",
+                    "Men's sneakers",
+                    By,
+                    type("Stale", (Exception,), {}),
+                    FakeWait,
+                    TimeoutError,
+                    expected_parent="Women's shoes",
+                )
+
+    def test_unique_existing_category_is_reused_if_parent_column_is_missing(self) -> None:
+        class FakeCell:
+            text = "Shoes"
+
+            def get_attribute(self, _name):
+                return None
+
+        class FakeTable:
+            text = "Category"
+
+            def find_elements(self, _by, selector):
+                return [FakeCell()] if selector == "thead th" else []
+
+        class FakeRow:
+            def find_elements(self, _by, selector):
+                return [FakeCell()] if selector == "td" else []
+
+            def get_attribute(self, _name):
+                return None
+
+        table = FakeTable()
+        row = FakeRow()
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "current_url": "",
+                "get": lambda self, url: setattr(self, "current_url", url),
+                "find_elements": lambda self, _by, selector: (
+                    [table]
+                    if selector == "table"
+                    else [row]
+                    if selector == "table tbody tr"
+                    else []
+                ),
+                "find_element": lambda self, _by, _selector: FakeCell(),
+            },
+        )()
+
+        class FakeSearch:
+            def send_keys(self, *_keys):
+                pass
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                return condition(driver)
+
+        with (
+            patch("sync_cn2bd._fill_table_search", return_value=FakeSearch()),
+            redirect_stdout(StringIO()) as output,
+        ):
+            self.assertTrue(
+                sync_cn2bd._search_index(
+                    driver,
+                    "https://cn2bd.com/owner/categories",
+                    "Shoes",
+                    By,
+                    type("Stale", (Exception,), {}),
+                    FakeWait,
+                    TimeoutError,
+                    expected_parent="Footwear",
+                )
+            )
+        self.assertIn("reusing that category", output.getvalue())
+
+    def test_credentials_read_from_private_stdin_payload(self) -> None:
+        username, password = sync_cn2bd.read_login_credentials(
+            StringIO('{"username":"owner@example.com","password":"private"}')
+        )
+        self.assertEqual(username, "owner@example.com")
+        self.assertEqual(password, "private")
+        with self.assertRaisesRegex(sync_cn2bd.SyncError, "incomplete"):
+            sync_cn2bd.read_login_credentials(StringIO('{"username":"owner"}'))
+
+    def test_login_credentials_fill_cn2bd_sign_in_form(self) -> None:
+        class FakeField:
+            value = ""
+
+            def clear(self):
+                self.value = ""
+
+            def send_keys(self, value):
+                self.value = value
+
+        class FakeButton:
+            clicked = False
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def click(self):
+                self.clicked = True
+
+        email = FakeField()
+        password = FakeField()
+        submit = FakeButton()
+
+        class FakeDriver:
+            def find_elements(self, by, selector):
+                if by == By.ID and selector == "form.email":
+                    return [email]
+                if by == By.ID and selector == "form.password":
+                    return [password]
+                if by == By.CSS_SELECTOR:
+                    return [submit]
+                return []
+
+        sync_cn2bd._login_with_credentials(
+            FakeDriver(), "owner@example.com", "private", By
+        )
+        self.assertEqual(email.value, "owner@example.com")
+        self.assertEqual(password.value, "private")
+        self.assertTrue(submit.clicked)
 
     def test_price_value_removes_currency_format(self) -> None:
         self.assertEqual(sync_cn2bd.money_value("BDT\u00a01,234.50"), "1234.50")
@@ -342,6 +826,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(
             values["form.shipping_category"], "Standard (Category A)"
         )
+        self.assertEqual(values["form.description"], "A running shoe")
         self.assertNotIn("form.shop_id", values)
         self.assertNotIn("form.price_buffer_percent", values)
 
@@ -352,6 +837,190 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(values["form.badge_text"], "")
         self.assertEqual(values["form.stock_qty"], "")
         self.assertEqual(values["form.approx_weight_kg"], "1.5")
+
+    def test_description_html_is_used_when_plain_text_is_missing(self) -> None:
+        row = {
+            "Product Name": "Runner",
+            "Short Description": "",
+            "Description": "",
+            "Description HTML": (
+                "<p>Full first paragraph.</p><p>Full second paragraph.</p>"
+            ),
+            "SKU": "PRD-123",
+            "Barcode": "",
+            "GTIN": "",
+            "Brand": "",
+            "Slug": "runner",
+            "Price": "100",
+            "Original Price": "",
+            "Stock Quantity": "",
+            "MOQ": "",
+            "Weight": "",
+            "SEO Title": "",
+            "SEO Description": "",
+            "Specifications": "{}",
+            "Source Data": "{}",
+            "Seller Badges": "[]",
+        }
+
+        values = sync_cn2bd.product_form_values(row)
+
+        self.assertEqual(
+            values["form.description"],
+            "Full first paragraph. Full second paragraph.",
+        )
+
+    def test_description_verification_rejects_truncated_text(self) -> None:
+        class FakeControl:
+            tag_name = "textarea"
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+        control = FakeControl()
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "find_elements": lambda self, _by, _selector: [control],
+                "execute_script": lambda self, _script, _control: "Short text",
+            },
+        )()
+
+        with self.assertRaisesRegex(sync_cn2bd.SyncError, "complete SkyBuy description"):
+            sync_cn2bd._verify_description_field(
+                driver, "Short text that was truncated", By
+            )
+
+    def test_sync_continues_after_a_product_failure_and_logs_it(self) -> None:
+        created = []
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "current_url": "",
+                "get": lambda self, url: setattr(self, "current_url", url),
+                "quit": lambda self: None,
+            },
+        )()
+
+        class FakeOptions:
+            def add_argument(self, _argument):
+                pass
+
+        class FakeWebDriver:
+            ChromeOptions = FakeOptions
+
+            @staticmethod
+            def Chrome(options):
+                return driver
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                driver.current_url = "https://cn2bd.com/owner"
+                return condition(driver)
+
+        def fake_create_product(_driver, row, _category, _timeout, _parts):
+            if row["SKU"] == "PRD-FAIL":
+                raise sync_cn2bd.SyncError("Image 3 upload failed.")
+            created.append(row["SKU"])
+
+        parts = (
+            FakeWebDriver,
+            object(),
+            object(),
+            type("Stale", (Exception,), {}),
+            type("Timeout", (Exception,), {}),
+            type("WebDriverError", (Exception,), {}),
+            FakeWait,
+        )
+        rows = [
+            {
+                "Category": "Shoes",
+                "SKU": "PRD-MISSING-PRICE",
+                "Product Name": "Missing price",
+                "Price": "",
+            },
+            *(
+                {
+                    "Category": "Shoes",
+                    "SKU": sku,
+                    "Product Name": sku,
+                    "Price": "BDT 100.00",
+                }
+                for sku in ("PRD-FAIL", "PRD-NEXT")
+            ),
+        ]
+        output = StringIO()
+        with (
+            patch("sync_cn2bd._selenium_components", return_value=parts),
+            patch("sync_cn2bd._search_index", return_value=False),
+            patch("sync_cn2bd._create_category"),
+            patch("sync_cn2bd._create_product", side_effect=fake_create_product),
+            patch("sync_cn2bd.append_error_log") as append_error_log,
+            redirect_stdout(output),
+        ):
+            with self.assertRaisesRegex(
+                sync_cn2bd.SyncError, r"2 product\(s\) failed"
+            ):
+                sync_cn2bd.run_sync(rows, "sneakers")
+
+        self.assertEqual(created, ["PRD-NEXT"])
+        self.assertIn(
+            "Product outcome: PRD-MISSING-PRICE | failed",
+            output.getvalue(),
+        )
+        self.assertIn("Product outcome: PRD-FAIL | failed", output.getvalue())
+        self.assertIn("Product outcome: PRD-NEXT | created", output.getvalue())
+        self.assertEqual(append_error_log.call_count, 2)
+
+    def test_missing_description_does_not_block_product_creation(self) -> None:
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "current_url": "",
+                "get": lambda self, url: setattr(self, "current_url", url),
+            },
+        )()
+        parts = (
+            object(),
+            By,
+            object(),
+            object(),
+            TimeoutError,
+            type("WebDriverError", (Exception,), {}),
+            object(),
+        )
+        values = {
+            "form.name": "Runner",
+            "form.sku": "PRD-123",
+            "form.base_price_bdt": "1200",
+            "form.description": "",
+        }
+        with (
+            patch("sync_cn2bd.product_form_values", return_value=values),
+            patch("sync_cn2bd._set_field_id") as set_field,
+            patch("sync_cn2bd._select_id_option"),
+            patch("sync_cn2bd._fill_specifications"),
+            patch("sync_cn2bd._remove_unused_wholesale_rows"),
+            patch("sync_cn2bd._fill_variants"),
+            patch("sync_cn2bd._upload_product_images"),
+            patch("sync_cn2bd._submit_form") as submit,
+            redirect_stdout(StringIO()),
+        ):
+            sync_cn2bd._create_product(
+                driver, {"SKU": "PRD-123"}, "Shoes", 20, parts
+            )
+
+        self.assertEqual(set_field.call_count, len(values))
+        submit.assert_called_once()
 
     def test_duplicate_slug_stops_product_as_duplicate_without_retry(self) -> None:
         driver = type(
@@ -375,9 +1044,13 @@ class SyncTests(unittest.TestCase):
         with (
             patch(
                 "sync_cn2bd.product_form_values",
-                return_value={"form.slug": "running-shoes"},
+                return_value={
+                    "form.slug": "running-shoes",
+                    "form.description": "A complete product description",
+                },
             ),
             patch("sync_cn2bd._set_field_id") as set_field,
+            patch("sync_cn2bd._verify_description_field"),
             patch("sync_cn2bd._select_id_option"),
             patch("sync_cn2bd._fill_specifications"),
             patch("sync_cn2bd._remove_unused_wholesale_rows"),
@@ -398,7 +1071,7 @@ class SyncTests(unittest.TestCase):
                 sync_cn2bd._create_product(driver, row, "Sneakers", 20, parts)
 
         submit.assert_called_once()
-        self.assertEqual(len(set_field.call_args_list), 1)
+        self.assertEqual(len(set_field.call_args_list), 2)
 
     def test_product_form_field_is_found_by_exact_id(self) -> None:
         calls = []
@@ -505,6 +1178,73 @@ class SyncTests(unittest.TestCase):
             )
         )
         self.assertEqual(calls, ["expand", "clear", "Runner shoes"])
+
+    def test_unavailable_optional_field_does_not_block_product_creation(self) -> None:
+        class FakeInput:
+            tag_name = "input"
+
+            def get_attribute(self, _name):
+                return None
+
+            def is_displayed(self):
+                return False
+
+            def is_enabled(self):
+                return True
+
+            def find_elements(self, _by, _selector):
+                return [section]
+
+        class FakeButton:
+            def is_displayed(self):
+                return True
+
+            def get_attribute(self, _name):
+                return "Expand section"
+
+            def click(self):
+                pass
+
+        class FakeSection:
+            def find_elements(self, _by, _selector):
+                return [button]
+
+        class FakeDriver:
+            def find_elements(self, _by, _selector):
+                return [field]
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, _condition):
+                raise TimeoutError()
+
+        field = FakeInput()
+        button = FakeButton()
+        section = FakeSection()
+        self.assertFalse(
+            sync_cn2bd._set_field_id(
+                FakeDriver(),
+                "form.meta_title",
+                "Runner shoes",
+                By,
+                object(),
+                WebDriverWait=FakeWait,
+                TimeoutException=TimeoutError,
+            )
+        )
+        with self.assertRaisesRegex(sync_cn2bd.SyncError, "remained hidden"):
+            sync_cn2bd._set_field_id(
+                FakeDriver(),
+                "form.name",
+                "Runner shoes",
+                By,
+                object(),
+                required=True,
+                WebDriverWait=FakeWait,
+                TimeoutException=TimeoutError,
+            )
 
     def test_native_select_field_uses_visible_option_text(self) -> None:
         selected = []
@@ -826,6 +1566,222 @@ class SyncTests(unittest.TestCase):
             ],
         )
 
+    def test_variant_without_cn2bd_price_field_keeps_other_variant_data(self) -> None:
+        written = []
+
+        class FakeField:
+            def clear(self):
+                written.append("clear")
+
+            def send_keys(self, value):
+                written.append(value)
+
+        class FakeNameField:
+            def __init__(self, index):
+                self.index = index
+
+            def get_attribute(self, _name):
+                return f"form.variants.{self.index}.name"
+
+        class FakeContainer:
+            def find_elements(self, by, selector):
+                if by == By.CSS_SELECTOR and selector.endswith(".name']"):
+                    return [FakeNameField(0), FakeNameField(1)]
+                return []
+
+        class FakeDriver:
+            def find_elements(self, by, selector):
+                if by == By.ID and selector in {
+                    "form.variants.0.name",
+                    "form.variants.0.sku",
+                    "form.variants.1.name",
+                    "form.variants.1.sku",
+                }:
+                    return [FakeField()]
+                return []
+
+        row = {
+            "SKU": "PRD-123",
+            "Variants": (
+                '[{"Size":"42","Price":"BDT 1,250.00"},'
+                '{"Size":"43","Price":"BDT 1,300.00"}]'
+            ),
+        }
+        with (
+            patch("sync_cn2bd._expand_section"),
+            patch("sync_cn2bd._resize_repeater", return_value=FakeContainer()),
+            redirect_stdout(StringIO()) as output,
+        ):
+            sync_cn2bd._fill_variants(
+                FakeDriver(), row, By, object(), TimeoutError
+            )
+
+        self.assertEqual(
+            written,
+            [
+                "clear",
+                "Size: 42",
+                "clear",
+                "PRD-123-V1",
+                "clear",
+                "Size: 43",
+                "clear",
+                "PRD-123-V2",
+            ],
+        )
+        self.assertEqual(output.getvalue().count("Warning:"), 1)
+        self.assertIn("skipped variant prices for 2 variant(s)", output.getvalue())
+
+    def test_repeater_scrolls_add_control_to_center_before_clicking(self) -> None:
+        events = []
+        rows = []
+
+        class FakeButton:
+            text = "Add to images"
+
+            def is_displayed(self):
+                return True
+
+            def click(self):
+                events.append("click")
+                rows.append(object())
+
+        button = FakeButton()
+
+        class FakeContainer:
+            def find_elements(self, by, selector):
+                if by == By.CSS_SELECTOR and selector == "input[type='file']":
+                    return rows
+                if by == By.TAG_NAME and selector == "button":
+                    return [button]
+                return []
+
+        container = FakeContainer()
+
+        class FakeDriver:
+            def execute_script(self, script, element):
+                self.assert_element = element
+                events.append(("scroll", script))
+
+            def find_elements(self, by, selector):
+                if by == By.ID and selector == "form.images":
+                    return [container]
+                return []
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                return condition(driver)
+
+        driver = FakeDriver()
+        result = sync_cn2bd._resize_repeater(
+            driver,
+            "form.images",
+            "input[type='file']",
+            1,
+            "Add to images",
+            By,
+            FakeWait,
+            TimeoutError,
+        )
+
+        self.assertIs(result, container)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(events[1], "click")
+        self.assertIs(driver.assert_element, button)
+        self.assertIn("block: 'center'", events[0][1])
+
+    def test_repeater_add_failure_reports_input_count_and_url(self) -> None:
+        class FakeButton:
+            text = "Add to images"
+
+            def is_displayed(self):
+                return True
+
+            def click(self):
+                pass
+
+        class FakeContainer:
+            def find_elements(self, by, selector):
+                if by == By.TAG_NAME and selector == "button":
+                    return [FakeButton()]
+                return []
+
+        container = FakeContainer()
+
+        class FakeDriver:
+            current_url = "https://cn2bd.com/owner/products/create"
+
+            def execute_script(self, _script, _element):
+                pass
+
+            def find_elements(self, by, selector):
+                if by == By.ID and selector == "form.images":
+                    return [container]
+                return []
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, _condition):
+                raise TimeoutError()
+
+        with self.assertRaisesRegex(
+            sync_cn2bd.SyncError,
+            r"file inputs: 0; expected more than 0.*owner/products/create",
+        ):
+            sync_cn2bd._resize_repeater(
+                FakeDriver(),
+                "form.images",
+                "input[type='file']",
+                1,
+                "Add to images",
+                By,
+                FakeWait,
+                TimeoutError,
+            )
+
+    def test_switch_scrolls_to_center_before_clicking(self) -> None:
+        events = []
+
+        class FakeButton:
+            state = "false"
+
+            def get_attribute(self, _name):
+                return self.state
+
+            def click(self):
+                raise AssertionError("The intercepted native click must not be used.")
+
+        button = FakeButton()
+
+        class FakeDriver:
+            def execute_script(self, script, element):
+                events.append(("scroll", element, script))
+                if "arguments[0].click()" in script:
+                    element.state = "true"
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                return condition(driver)
+
+        driver = FakeDriver()
+        sync_cn2bd._set_switch(
+            driver, button, True, "Primary", FakeWait, TimeoutError
+        )
+
+        self.assertEqual(len(events), 2)
+        self.assertIs(events[0][1], button)
+        self.assertIn("block: 'center'", events[0][2])
+        self.assertIs(events[1][1], button)
+        self.assertEqual(button.state, "true")
+
     def test_image_urls_use_all_source_images_and_keep_primary_first(self) -> None:
         row = {
             "Image": "https://images.example/main.jpg",
@@ -843,26 +1799,142 @@ class SyncTests(unittest.TestCase):
             ],
         )
 
-    def test_missing_product_name_is_rejected_before_browser_starts(self) -> None:
-        with (
-            patch("scraper.fetch_products", return_value=[{"code": 123}]),
-            patch("scraper.fetch_product_details_batch", return_value=[]),
-        ):
-            with self.assertRaises(sync_cn2bd.SyncError):
-                sync_cn2bd.build_rows("shoes", 0, 4, 20, None, None, True)
+    def test_image_upload_reacquires_replaced_file_inputs(self) -> None:
+        uploaded = []
+        input_version = [0]
+        web_driver_error = type("FakeWebDriverException", (Exception,), {})
+        stale_element_error = type(
+            "FakeStaleElementReferenceException", (web_driver_error,), {}
+        )
 
-    def test_missing_price_is_rejected_before_browser_starts(self) -> None:
+        class FakeFile:
+            def __init__(self, version):
+                self.version = version
+
+            def send_keys(self, path):
+                if self.version != input_version[0]:
+                    raise stale_element_error("file input was replaced")
+                uploaded.append(path)
+                input_version[0] += 1
+
+        class FakeSwitch:
+            def __init__(self, switch_id):
+                self.switch_id = switch_id
+
+            def get_attribute(self, name):
+                return self.switch_id if name == "id" else None
+
+        image_count = 8
+        custom_switches = [
+            FakeSwitch(f"form.images.{index}.is_custom")
+            for index in range(image_count)
+        ]
+        primary_switches = [
+            FakeSwitch(f"form.images.{index}.is_primary")
+            for index in range(image_count)
+        ]
+        switches = {
+            switch.switch_id: switch
+            for switch in custom_switches + primary_switches
+        }
+
+        class FakeContainer:
+            file_input_queries = 0
+
+            def find_elements(self, by, selector):
+                if by == By.CSS_SELECTOR and selector == "input[type='file']":
+                    self.file_input_queries += 1
+                    return [FakeFile(input_version[0]) for _ in range(image_count)]
+                if by == By.CSS_SELECTOR and selector.endswith(".is_custom']"):
+                    return custom_switches
+                if by == By.CSS_SELECTOR and selector.endswith(".is_primary']"):
+                    return primary_switches
+                return []
+
+        container = FakeContainer()
+
+        class FakeDriver:
+            def find_elements(self, by, selector):
+                if by == By.ID and selector in switches:
+                    return [switches[selector]]
+                return []
+
+        image_urls = [
+            f"https://images.example/{index}.jpg"
+            for index in range(image_count)
+        ]
+        row = {
+            "SKU": "PRD-123",
+            "Image": image_urls[0],
+            "Images": json.dumps(image_urls),
+        }
+        with (
+            patch(
+                "sync_cn2bd.download_image",
+                side_effect=[
+                    Path(f"image{index}.jpg")
+                    for index in range(image_count)
+                ],
+            ),
+            patch("sync_cn2bd._repeater_container", return_value=container),
+            patch("sync_cn2bd._resize_repeater", return_value=container),
+            patch("sync_cn2bd._set_switch"),
+        ):
+            sync_cn2bd._upload_product_images(
+                FakeDriver(),
+                row,
+                10,
+                By,
+                Path("/tmp"),
+                web_driver_error,
+                stale_element_error,
+                object(),
+                TimeoutError,
+            )
+
+        self.assertEqual(
+            uploaded,
+            [f"image{index}.jpg" for index in range(image_count)],
+        )
+        self.assertGreaterEqual(
+            container.file_input_queries, image_count + 1
+        )
+
+    def test_missing_product_name_does_not_discard_other_products(self) -> None:
         with (
             patch(
                 "scraper.fetch_products",
-                return_value=[{"code": 124, "title": "Product without price"}],
+                return_value=[
+                    {"code": 123},
+                    {"code": 124, "title": "Running shoe", "price": 1200},
+                ],
             ),
             patch("scraper.fetch_product_details_batch", return_value=[]),
         ):
-            with self.assertRaisesRegex(sync_cn2bd.SyncError, "no selling price"):
-                sync_cn2bd.build_rows("shoes", 0, 4, 20, None, None, True)
+            rows = sync_cn2bd.build_rows("shoes", 0, 4, 20, None, None, True)
 
-    def test_zero_price_is_rejected_before_browser_starts(self) -> None:
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["Product Name"], "")
+        self.assertEqual(rows[1]["Product Name"], "Running shoe")
+
+    def test_missing_price_does_not_discard_other_products(self) -> None:
+        with (
+            patch(
+                "scraper.fetch_products",
+                return_value=[
+                    {"code": 124, "title": "Product without price"},
+                    {"code": 125, "title": "Running shoe", "price": 1200},
+                ],
+            ),
+            patch("scraper.fetch_product_details_batch", return_value=[]),
+        ):
+            rows = sync_cn2bd.build_rows("shoes", 0, 4, 20, None, None, True)
+
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["Price"], "")
+        self.assertTrue(rows[1]["Price"])
+
+    def test_zero_price_is_reported_without_discarding_row(self) -> None:
         with (
             patch(
                 "scraper.fetch_products",
@@ -872,8 +1944,9 @@ class SyncTests(unittest.TestCase):
             ),
             patch("scraper.fetch_product_details_batch", return_value=[]),
         ):
-            with self.assertRaisesRegex(sync_cn2bd.SyncError, "no selling price"):
-                sync_cn2bd.build_rows("shoes", 0, 4, 20, None, None, True)
+            rows = sync_cn2bd.build_rows("shoes", 0, 4, 20, None, None, True)
+
+        self.assertEqual(rows[0]["Price"], "BDT 0.00")
 
     def test_main_exports_rows_without_launching_selenium(self) -> None:
         rows = [{"SKU": "PRD-1", "Product Name": "Sneaker"}]
@@ -900,6 +1973,42 @@ class SyncTests(unittest.TestCase):
 
             run_sync.assert_not_called()
             self.assertEqual(json.loads(output.read_text(encoding="utf-8")), rows)
+
+    def test_standalone_main_persists_failure_details(self) -> None:
+        args = SimpleNamespace(
+            owner_url=sync_cn2bd.OWNER_URL,
+            credentials_stdin=False,
+            input_rows=None,
+            keyword="sneakers",
+            limit=20,
+            workers=4,
+            timeout=20,
+            category=None,
+            brand=None,
+            skip_details=False,
+            export_only=False,
+            output=Path("unused.json"),
+            max_products=1,
+            login_timeout=300,
+            managed_worker=False,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            error_log = Path(directory) / "worker_errors.log"
+            with (
+                patch("sync_cn2bd.parse_args", return_value=args),
+                patch(
+                    "sync_cn2bd.build_rows",
+                    side_effect=sync_cn2bd.SyncError("test upload failure"),
+                ),
+                patch.object(sync_cn2bd, "ERROR_LOG_PATH", error_log),
+                redirect_stderr(StringIO()),
+            ):
+                self.assertEqual(sync_cn2bd.main(), 1)
+
+            contents = error_log.read_text(encoding="utf-8")
+
+        self.assertIn("Standalone worker failed", contents)
+        self.assertIn("test upload failure", contents)
 
     def test_main_passes_product_cap_to_selenium_sync(self) -> None:
         rows = [{"SKU": f"PRD-{number}"} for number in range(1, 4)]

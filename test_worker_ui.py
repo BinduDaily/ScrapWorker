@@ -1,0 +1,506 @@
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import worker_ui
+
+
+class WorkerUiTests(unittest.TestCase):
+    def test_base_url_must_be_supported_skybuy_host(self) -> None:
+        self.assertEqual(
+            worker_ui.validate_base_url("https://skybuybd.com/"),
+            "https://skybuybd.com",
+        )
+        with self.assertRaisesRegex(ValueError, "https://skybuybd.com"):
+            worker_ui.validate_base_url("https://example.com")
+
+    def test_thumbnail_url_is_limited_to_product_cdn_images(self) -> None:
+        image_url = "https://cbu01.alicdn.com/img/ibank/product.jpg"
+        self.assertEqual(worker_ui.validate_thumbnail_url(image_url), image_url)
+        for invalid_url in (
+            "http://cbu01.alicdn.com/img/ibank/product.jpg",
+            "https://example.com/img/ibank/product.jpg",
+            "https://cbu01.alicdn.com/products/product.jpg",
+        ):
+            with self.subTest(url=invalid_url):
+                with self.assertRaises(ValueError):
+                    worker_ui.validate_thumbnail_url(invalid_url)
+
+    def test_thumbnail_fetch_requires_a_safe_image_response(self) -> None:
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.geturl.return_value = (
+            "https://cbu01.alicdn.com/img/ibank/product.jpg"
+        )
+        response.headers.get_content_type.return_value = "image/svg+xml"
+        response.headers.get.return_value = "12"
+        response.read.return_value = b"<svg></svg>"
+        opener = MagicMock()
+        opener.open.return_value = response
+
+        with patch("worker_ui.urllib.request.build_opener", return_value=opener):
+            with self.assertRaisesRegex(ValueError, "did not return an image"):
+                worker_ui.fetch_thumbnail(response.geturl.return_value)
+
+    def test_search_keyword_is_required(self) -> None:
+        with self.assertRaisesRegex(ValueError, "keyword"):
+            worker_ui.WorkerController().search("https://skybuybd.com", " ")
+
+    def test_search_limit_and_create_limit_cannot_exceed_fetch_limit(self) -> None:
+        self.assertEqual(worker_ui.parse_limit("3", "Fetch number", 40), 3)
+        with self.assertRaisesRegex(ValueError, "cannot exceed 3"):
+            worker_ui.parse_limit("4", "Create number", 3)
+
+    def test_only_selected_search_products_are_fetched(self) -> None:
+        products = [
+            {"code": 1, "title": "First", "price": 100, "moq": 2},
+            {"code": 2, "title": "Second", "price": 200, "moq": 3},
+            {"code": 3, "title": "Third", "price": 300, "moq": 4},
+        ]
+        details = {
+            "images": ["https://images.example/main.jpg"],
+            "specifications": {"Material": "Mesh"},
+            "variants": [{"size": "42"}],
+        }
+        row = {
+            "SKU": "PRD-2",
+            "Product Name": "Second",
+            "Price": "BDT 200.00",
+            "Category": "sneakers",
+            "Images": json.dumps(details["images"]),
+            "Specifications": json.dumps(details["specifications"]),
+            "Variants": json.dumps(details["variants"]),
+        }
+        controller = worker_ui.WorkerController()
+        with (
+            patch("worker_ui.scraper.fetch_products", return_value=products),
+            patch(
+                "worker_ui.scraper.fetch_product_details", return_value=details
+            ) as fetch_details,
+            patch(
+                "worker_ui.sync_cn2bd.build_rows_from_products",
+                return_value=[row],
+            ),
+        ):
+            results = controller.search("https://skybuybd.com", "sneakers")
+            self.assertEqual(len(results), 3)
+            controller.fetch_selected(
+                ["2"], 1, "https://cn2bd.com/owner"
+            )
+            deadline = time.monotonic() + 3
+            while controller.status()["state"] == "fetching" and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+        self.assertEqual(controller.status()["state"], "fetched")
+        fetch_details.assert_called_once_with(products[1], worker_ui.REQUEST_TIMEOUT)
+        fetched = controller.fetched_previews()
+        self.assertEqual(len(fetched), 1)
+        self.assertEqual(fetched[0]["code"], "2")
+        self.assertEqual(fetched[0]["title"], "Second")
+        self.assertEqual(fetched[0]["price"], "200")
+        self.assertEqual(fetched[0]["moq"], "3")
+        self.assertEqual(fetched[0]["specification_count"], 1)
+        self.assertEqual(controller.status()["progress"]["current"], 1)
+        self.assertEqual(controller.status()["progress"]["total"], 1)
+
+    def test_fetch_rejects_more_selected_products_than_fetch_number(self) -> None:
+        controller = worker_ui.WorkerController()
+        products = [{"code": 1}, {"code": 2}]
+        with patch("worker_ui.scraper.fetch_products", return_value=products):
+            controller.search("https://skybuybd.com", "sneakers")
+        with self.assertRaisesRegex(ValueError, "cannot exceed the fetch number"):
+            controller.fetch_selected(
+                ["1", "2"], 1, "https://cn2bd.com/owner"
+            )
+
+    def test_fetch_keeps_successful_products_when_another_detail_fails(self) -> None:
+        controller = worker_ui.WorkerController()
+        products = [{"code": 1}, {"code": 2}]
+        row = {
+            "SKU": "PRD-1",
+            "Product Name": "First",
+            "Price": "BDT 100",
+            "Category": "shoes",
+            "Images": "[]",
+            "Specifications": "{}",
+            "Variants": "[]",
+        }
+
+        def fetch_details(product, _timeout):
+            if product["code"] == 2:
+                raise worker_ui.scraper.ScrapeError("detail endpoint unavailable")
+            return {"description": "Complete description"}
+
+        with (
+            patch("worker_ui.scraper.fetch_products", return_value=products),
+            patch("worker_ui.scraper.fetch_product_details", side_effect=fetch_details),
+            patch(
+                "worker_ui.sync_cn2bd.build_rows_from_products",
+                return_value=[row],
+            ),
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            error_log = Path(directory) / "worker_errors.log"
+            with patch.object(worker_ui.sync_cn2bd, "ERROR_LOG_PATH", error_log):
+                controller.search("https://skybuybd.com", "shoes")
+                controller.fetch_selected(
+                    ["1", "2"], 2, "https://cn2bd.com/owner"
+                )
+                deadline = time.monotonic() + 3
+                while (
+                    controller.status()["state"] == "fetching"
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.01)
+                error_contents = error_log.read_text(encoding="utf-8")
+
+        self.assertEqual(controller.status()["state"], "fetched")
+        self.assertEqual(controller.status()["fetched_count"], 1)
+        self.assertEqual(controller.fetched_previews()[0]["code"], "1")
+        self.assertIn("detail endpoint unavailable", error_contents)
+
+    def test_upload_rejects_create_count_greater_than_fetch_count(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "fetched"
+        controller._fetch_number = 1
+        controller._fetched_rows = {
+            "1": (
+                {"code": 1},
+                {
+                    "SKU": "PRD-1",
+                    "Product Name": "One",
+                    "Price": "BDT 1.00",
+                    "Category": "sneakers",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+        }
+        with self.assertRaisesRegex(ValueError, "cannot exceed the fetch number"):
+            controller.start_upload(["1"], 2)
+
+    def test_start_upload_passes_only_selected_rows_to_worker(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "fetched"
+        controller._keyword = "sneakers"
+        controller._upload_url = "https://cn2bd.com/owner"
+        controller._fetch_number = 2
+        controller._fetched_rows = {
+            str(code): (
+                {"code": code},
+                {
+                    "SKU": f"PRD-{code}",
+                    "Product Name": f"Product {code}",
+                    "Price": "BDT 100.00",
+                    "Category": "sneakers",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+            for code in (1, 2)
+        }
+        process = MagicMock()
+        process.pid = 1234
+        process.stdout = []
+        process.wait.return_value = 0
+        captured_rows = []
+
+        def fake_popen(command, **_kwargs):
+            rows_path = command[command.index("--input-rows") + 1]
+            with open(rows_path, encoding="utf-8") as file:
+                captured_rows.extend(json.load(file))
+            return process
+
+        with patch("worker_ui.subprocess.Popen", side_effect=fake_popen) as popen:
+            pid = controller.start_upload(["2"], 2)
+
+        self.assertEqual(pid, 1234)
+        self.assertEqual([row["SKU"] for row in captured_rows], ["PRD-2"])
+        command = popen.call_args.args[0]
+        self.assertEqual(command[command.index("--max-products") + 1], "2")
+        self.assertEqual(
+            command[command.index("--owner-url") + 1],
+            "https://cn2bd.com/owner",
+        )
+
+    def test_retry_upload_rejects_products_already_created_or_skipped(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "failed"
+        controller._fetch_number = 2
+        controller._fetched_rows = {
+            code: (
+                {"code": int(code)},
+                {
+                    "SKU": f"PRD-{code}",
+                    "Product Name": f"Product {code}",
+                    "Price": "BDT 100",
+                    "Category": "shoes",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+            for code in ("1", "2")
+        }
+        controller._upload_outcomes = {"1": "created", "2": "failed"}
+
+        with self.assertRaisesRegex(ValueError, "cannot be uploaded again"):
+            controller.start_upload(["1"], 2)
+
+    def test_credentials_are_sent_through_stdin_not_worker_arguments(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "fetched"
+        controller._keyword = "sneakers"
+        controller._upload_url = "https://cn2bd.com/owner"
+        controller._fetch_number = 1
+        controller._fetched_rows = {
+            "1": (
+                {"code": 1},
+                {
+                    "SKU": "PRD-1",
+                    "Product Name": "Product 1",
+                    "Price": "BDT 100.00",
+                    "Category": "sneakers",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+        }
+
+        class FakeStdin:
+            data = ""
+
+            def write(self, value):
+                self.data += value
+
+            def flush(self):
+                pass
+
+            def close(self):
+                pass
+
+        process = MagicMock()
+        process.pid = 1235
+        process.stdout = []
+        process.wait.return_value = 0
+        process.stdin = FakeStdin()
+        with patch("worker_ui.subprocess.Popen", return_value=process) as popen:
+            controller.start_upload(
+                ["1"],
+                1,
+                username="owner@example.com",
+                password="not-in-argv",
+            )
+
+        command = popen.call_args.args[0]
+        self.assertIn("--credentials-stdin", command)
+        self.assertNotIn("owner@example.com", command)
+        self.assertNotIn("not-in-argv", command)
+        self.assertEqual(
+            json.loads(process.stdin.data),
+            {"username": "owner@example.com", "password": "not-in-argv"},
+        )
+
+    def test_reset_tables_clears_products_but_keeps_live_output(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "fetched"
+        controller._results = [{"code": 1, "title": "Product"}]
+        controller._fetched_rows = {
+            "1": (
+                {"code": 1},
+                {
+                    "SKU": "PRD-1",
+                    "Product Name": "Product",
+                    "Price": "100",
+                    "Category": "shoes",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+        }
+        controller._append_log("Previous run output")
+
+        controller.reset_tables()
+
+        status = controller.status()
+        self.assertEqual(status["state"], "idle")
+        self.assertEqual(status["result_count"], 0)
+        self.assertEqual(status["fetched_count"], 0)
+        self.assertEqual(status["progress"]["message"], "Ready")
+        self.assertEqual(
+            [entry["line"] for entry in controller.logs_after(0)],
+            ["Previous run output"],
+        )
+
+    def test_reset_tables_is_rejected_while_worker_is_busy(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "running"
+        with self.assertRaisesRegex(ValueError, "current worker"):
+            controller.reset_tables()
+
+    def test_stop_requests_graceful_cancellation_of_current_product(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "running"
+        controller._process = MagicMock(pid=4321)
+        controller._process.poll.return_value = None
+
+        with patch("worker_ui.os.kill") as kill:
+            message = controller.stop()
+
+        self.assertIn("current product will finish first", message)
+        self.assertEqual(controller.status()["state"], "stopping")
+        kill.assert_called_once_with(4321, worker_ui.signal.SIGINT)
+
+    def test_upload_progress_counts_products_and_finishes_at_total(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "running"
+        controller._results = [{"code": 1, "title": "Product"}]
+        controller._fetched_rows = {
+            "1": (
+                {"code": 1},
+                {
+                    "SKU": "PRD-1",
+                    "Product Name": "Product",
+                    "Price": "100",
+                    "Category": "shoes",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+        }
+        controller._progress = {
+            "phase": "upload",
+            "current": 0,
+            "total": 2,
+            "message": "Starting upload worker",
+        }
+
+        class FakeProcess:
+            stdout = [
+                "Checking CN2BD SKU: PRD-1\n",
+                "Checking CN2BD SKU: PRD-2\n",
+                "Sync complete: created 2 product(s).\n",
+            ]
+
+            def wait(self):
+                return 0
+
+        controller._read_output(FakeProcess())
+
+        status = controller.status()
+        self.assertEqual(status["state"], "completed")
+        self.assertEqual(status["progress"]["current"], 2)
+        self.assertEqual(status["progress"]["total"], 2)
+        self.assertIn("Upload complete", status["progress"]["message"])
+        self.assertEqual(status["result_count"], 1)
+        self.assertEqual(status["fetched_count"], 1)
+
+    def test_failed_upload_retains_products_for_retry(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "running"
+        controller._results = [{"code": 1, "title": "Product"}]
+        controller._fetched_rows = {"1": ({"code": 1}, {})}
+        controller._progress = {
+            "phase": "upload",
+            "current": 0,
+            "total": 1,
+            "message": "Starting upload worker",
+        }
+
+        class FakeProcess:
+            stdout = []
+
+            def wait(self):
+                return 1
+
+        controller._read_output(FakeProcess())
+
+        status = controller.status()
+        self.assertEqual(status["state"], "failed")
+        self.assertEqual(status["result_count"], 1)
+        self.assertEqual(status["fetched_count"], 1)
+        self.assertIn("Retry failed products", status["progress"]["message"])
+
+    def test_upload_outcomes_are_exposed_and_successes_are_not_retriable(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "running"
+        controller._fetched_rows = {
+            code: (
+                {"code": int(code)},
+                {"SKU": f"PRD-{code}"},
+            )
+            for code in ("1", "2")
+        }
+        controller._progress = {
+            "phase": "upload",
+            "current": 0,
+            "total": 2,
+            "message": "Starting upload worker",
+        }
+
+        class FakeProcess:
+            stdout = [
+                "Product outcome: PRD-1 | created\n",
+                "Product outcome: PRD-2 | failed | Image upload failed\n",
+            ]
+
+            def wait(self):
+                return 1
+
+        with tempfile.TemporaryDirectory() as directory:
+            error_log = Path(directory) / "worker_errors.log"
+            with patch.object(worker_ui.sync_cn2bd, "ERROR_LOG_PATH", error_log):
+                controller._read_output(FakeProcess())
+
+        self.assertEqual(
+            controller.status()["upload_outcomes"],
+            {"1": "created", "2": "failed"},
+        )
+        self.assertEqual(controller.status()["fetched_count"], 2)
+
+    def test_failed_upload_persists_worker_output(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "running"
+        controller._progress = {
+            "phase": "upload",
+            "current": 0,
+            "total": 1,
+            "message": "Starting upload worker",
+        }
+
+        class FakeProcess:
+            stdout = [
+                "Creating product: PRD-8 - Test product\n",
+                "Error: CN2BD did not add an 'Add to images' row.\n",
+            ]
+
+            def wait(self):
+                return 1
+
+        with tempfile.TemporaryDirectory() as directory:
+            error_log = Path(directory) / "worker_errors.log"
+            with patch.object(worker_ui.sync_cn2bd, "ERROR_LOG_PATH", error_log):
+                controller._read_output(FakeProcess())
+                controller._read_output(FakeProcess())
+
+            contents = error_log.read_text(encoding="utf-8")
+
+        self.assertEqual(contents.count("Upload worker failed; exit code 1."), 2)
+        self.assertIn("Creating product: PRD-8 - Test product", contents)
+        self.assertIn("CN2BD did not add an 'Add to images' row", contents)
+        self.assertTrue(
+            any("Error details saved to" in entry["line"]
+                for entry in controller.logs_after(0))
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
