@@ -947,6 +947,13 @@ class SyncTests(unittest.TestCase):
                 "Product Name": "Missing price",
                 "Price": "",
             },
+            {
+                "Category": "Shoes",
+                "SKU": "PRD-SKU-ERROR",
+                "Product Name": "Invalid generated SKU",
+                "Price": "BDT 100.00",
+                "SKU Generation Error": "variation range overflow",
+            },
             *(
                 {
                     "Category": "Shoes",
@@ -967,7 +974,7 @@ class SyncTests(unittest.TestCase):
             redirect_stdout(output),
         ):
             with self.assertRaisesRegex(
-                sync_cn2bd.SyncError, r"2 product\(s\) failed"
+                sync_cn2bd.SyncError, r"3 product\(s\) failed"
             ):
                 sync_cn2bd.run_sync(rows, "sneakers")
 
@@ -976,9 +983,10 @@ class SyncTests(unittest.TestCase):
             "Product outcome: PRD-MISSING-PRICE | failed",
             output.getvalue(),
         )
+        self.assertIn("Product outcome: PRD-SKU-ERROR | failed", output.getvalue())
         self.assertIn("Product outcome: PRD-FAIL | failed", output.getvalue())
         self.assertIn("Product outcome: PRD-NEXT | created", output.getvalue())
-        self.assertEqual(append_error_log.call_count, 2)
+        self.assertEqual(append_error_log.call_count, 3)
 
     def test_missing_description_does_not_block_product_creation(self) -> None:
         driver = type(
@@ -1021,6 +1029,54 @@ class SyncTests(unittest.TestCase):
 
         self.assertEqual(set_field.call_count, len(values))
         submit.assert_called_once()
+
+    def test_submit_continues_confirmation_after_stale_click_and_redirect(self) -> None:
+        stale_error = type("FakeStaleElementReferenceException", (Exception,), {})
+        timeout_error = type("FakeTimeoutException", (Exception,), {})
+
+        class FakeSubmitButton:
+            text = "Create"
+
+            def __init__(self, driver):
+                self.driver = driver
+                self.click_count = 0
+
+            def is_displayed(self):
+                return True
+
+            def click(self):
+                self.click_count += 1
+                self.driver.current_url = (
+                    "https://cn2bd.com/owner/products/2845/edit"
+                )
+                raise stale_error("The submit button was replaced after save.")
+
+        class FakeDriver:
+            current_url = "https://cn2bd.com/owner/products/create"
+
+            def __init__(self):
+                self.submit = FakeSubmitButton(self)
+
+            def find_elements(self, by, selector):
+                if by == By.TAG_NAME and selector == "button":
+                    return [self.submit]
+                return []
+
+        class FakeWait:
+            def __init__(self, driver, _timeout):
+                self.driver = driver
+
+            def until(self, condition):
+                if not condition(self.driver):
+                    raise timeout_error()
+
+        driver = FakeDriver()
+        sync_cn2bd._submit_form(
+            driver, By, FakeWait, timeout_error, stale_error
+        )
+
+        self.assertEqual(driver.submit.click_count, 1)
+        self.assertTrue(driver.current_url.endswith("/products/2845/edit"))
 
     def test_duplicate_slug_stops_product_as_duplicate_without_retry(self) -> None:
         driver = type(

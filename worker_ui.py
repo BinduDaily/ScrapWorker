@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import scraper
+import sku_matrix
 import sync_cn2bd
 
 
@@ -1129,6 +1130,7 @@ class WorkerController:
         self._results: list[dict[str, Any]] = []
         self._fetched_rows: dict[str, tuple[dict[str, Any], dict[str, str]]] = {}
         self._upload_outcomes: dict[str, str] = {}
+        self._upload_sku_to_code: dict[str, str] = {}
         self._keyword = ""
         self._upload_url = sync_cn2bd.OWNER_URL
         self._fetch_number = 0
@@ -1174,6 +1176,7 @@ class WorkerController:
             self._results = []
             self._fetched_rows = {}
             self._upload_outcomes = {}
+            self._upload_sku_to_code = {}
             self._return_code = None
             self._progress = {
                 "phase": "search",
@@ -1325,6 +1328,7 @@ class WorkerController:
         create_number: int,
         username: str | None = None,
         password: str | None = None,
+        sku_settings: dict[str, Any] | None = None,
     ) -> int:
         create_number = parse_limit(create_number, "Create number")
         username = username.strip() if username is not None else ""
@@ -1347,6 +1351,21 @@ class WorkerController:
             ):
                 raise ValueError("Successfully processed products cannot be uploaded again.")
             products = [self._fetched_rows[code][1] for code in codes]
+            upload_sku_to_code: dict[str, str] = {}
+            if sku_settings is not None:
+                products, updated_settings = sku_matrix.apply_sku_matrix(
+                    products, sku_settings
+                )
+                sku_matrix.save_settings(updated_settings)
+                upload_sku_to_code = {
+                    row["SKU"]: code for code, row in zip(codes, products)
+                }
+                for code, row in zip(codes, products):
+                    if "SKU Generation Error" not in row:
+                        self._append_log(
+                            f"CN2BD SKU assigned for SkyBuy product {code}: "
+                            f"{row['SKU']}"
+                        )
             keyword = self._keyword
             owner_url = self._upload_url
             temp_dir = tempfile.TemporaryDirectory(prefix="cn2bd-selected-")
@@ -1372,6 +1391,7 @@ class WorkerController:
                 command.append("--credentials-stdin")
             self._stop_requested = False
             self._return_code = None
+            self._upload_sku_to_code = upload_sku_to_code
             for code in codes:
                 self._upload_outcomes.pop(code, None)
             self._state = "running"
@@ -1459,14 +1479,16 @@ class WorkerController:
                                     sku = fields[0].removeprefix(
                                         "Product outcome:"
                                     ).strip()
-                                    code = next(
-                                        (
-                                            key
-                                            for key, (_product, row) in self._fetched_rows.items()
-                                            if row.get("SKU", "").strip() == sku
-                                        ),
-                                        None,
-                                    )
+                                    code = self._upload_sku_to_code.get(sku)
+                                    if code is None:
+                                        code = next(
+                                            (
+                                                key
+                                                for key, (_product, row) in self._fetched_rows.items()
+                                                if row.get("SKU", "").strip() == sku
+                                            ),
+                                            None,
+                                        )
                                     if code is not None:
                                         self._upload_outcomes[code] = fields[1].strip()
                             self._progress["message"] = stripped
@@ -1531,6 +1553,7 @@ class WorkerController:
             self._results = []
             self._fetched_rows = {}
             self._upload_outcomes = {}
+            self._upload_sku_to_code = {}
             self._keyword = ""
             self._fetch_number = 0
             self._process = None

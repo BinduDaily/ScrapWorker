@@ -228,6 +228,59 @@ class WorkerUiTests(unittest.TestCase):
             "https://cn2bd.com/owner",
         )
 
+    def test_desktop_sku_settings_transform_rows_before_upload(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "fetched"
+        controller._keyword = "sneakers"
+        controller._upload_url = "https://cn2bd.com/owner"
+        controller._fetch_number = 1
+        controller._fetched_rows = {
+            "1": (
+                {"code": 1},
+                {
+                    "SKU": "PRD-1",
+                    "Product Name": "Runner",
+                    "Price": "BDT 100.00",
+                    "Category": "Shoes",
+                    "Brand": "Nike",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": '[{"Color":"Blue"}]',
+                },
+            )
+        }
+        settings = worker_ui.sku_matrix.default_settings()
+        settings["categories"] = [{"name": "Shoes", "id": 1}]
+        settings["brands"] = [{"name": "Nike", "id": 2}]
+        process = MagicMock()
+        process.pid = 1236
+        process.stdout = []
+        process.wait.return_value = 0
+        captured_rows = []
+
+        def fake_popen(command, **_kwargs):
+            rows_path = command[command.index("--input-rows") + 1]
+            with open(rows_path, encoding="utf-8") as file:
+                captured_rows.extend(json.load(file))
+            return process
+
+        with (
+            patch("worker_ui.sku_matrix.save_settings") as save_settings,
+            patch("worker_ui.subprocess.Popen", side_effect=fake_popen),
+        ):
+            controller.start_upload(["1"], 1, sku_settings=settings)
+
+        self.assertEqual(captured_rows[0]["SKU"], "SKY-001002001000")
+        self.assertEqual(
+            json.loads(captured_rows[0]["Variants"])[0]["sku"],
+            "SKY-001002001001",
+        )
+        self.assertEqual(
+            controller._upload_sku_to_code["SKY-001002001000"],
+            "1",
+        )
+        save_settings.assert_called_once()
+
     def test_retry_upload_rejects_products_already_created_or_skipped(self) -> None:
         controller = worker_ui.WorkerController()
         controller._state = "failed"

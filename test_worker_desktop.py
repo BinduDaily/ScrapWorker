@@ -144,6 +144,36 @@ class WorkerDesktopTests(unittest.TestCase):
         self.window.sidebar.setCurrentRow(0)
         self.assertEqual(self.window.main_pages.currentIndex(), 0)
 
+    def test_sku_settings_edit_shop_starts_and_category_brand_matrices(self) -> None:
+        self.window.sku_shop_code.setText("ABC")
+        self.window.sku_start_values["product"].setValue(19)
+        for table, name, number in (
+            (self.window.sku_category_table, "Shoes", 1),
+            (self.window.sku_brand_table, "Nike", 2),
+        ):
+            table.setRowCount(1)
+            table.setItem(0, 0, worker_desktop.QTableWidgetItem(name))
+            table.setItem(0, 1, worker_desktop.QTableWidgetItem(str(number)))
+
+        settings = self.window._collect_sku_settings()
+
+        self.assertEqual(settings["shop_code"], "ABC")
+        self.assertEqual(settings["starts"]["product"], 19)
+        self.assertEqual(settings["categories"], [{"name": "Shoes", "id": 1}])
+        self.assertEqual(settings["brands"], [{"name": "Nike", "id": 2}])
+
+    def test_upload_is_blocked_until_invalid_sku_settings_are_saved(self) -> None:
+        self.window._sku_settings_error = "invalid saved matrix"
+        with (
+            patch.object(self.controller, "start_upload") as start_upload,
+            patch.object(self.window, "_show_message") as show_message,
+        ):
+            self.window._start_upload(["101"])
+
+        start_upload.assert_not_called()
+        show_message.assert_called_once()
+        self.assertIn("save a valid SKU matrix", show_message.call_args.args[0])
+
     def test_terminal_upload_keeps_failed_queue_for_retry(self) -> None:
         self.controller._state = "failed"
         self.controller._return_code = 1

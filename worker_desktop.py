@@ -4,6 +4,7 @@
 import argparse
 import sys
 from datetime import datetime
+from typing import Any
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import (
@@ -18,6 +19,7 @@ from PySide6.QtGui import QCloseEvent, QIcon, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication,
+    QAbstractItemView,
     QComboBox,
     QGridLayout,
     QGroupBox,
@@ -38,8 +40,10 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QVBoxLayout,
     QWidget,
+    QTableWidgetItem,
 )
 
+import sku_matrix
 import worker_ui
 
 
@@ -88,11 +92,18 @@ class WorkerDesktopWindow(QMainWindow):
         self._image_replies: dict[object, tuple[str, str]] = {}
         self._image_cache: dict[str, QIcon] = {}
         self._network = QNetworkAccessManager(self)
+        try:
+            self._sku_settings = sku_matrix.load_settings()
+            self._sku_settings_error = ""
+        except ValueError as error:
+            self._sku_settings = sku_matrix.default_settings()
+            self._sku_settings_error = str(error)
 
         self.setWindowTitle("CN2BD Worker Manager")
         self.resize(1360, 900)
         self.setMinimumSize(980, 680)
         self._build_ui()
+        self._display_sku_settings()
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._refresh)
@@ -166,6 +177,69 @@ class WorkerDesktopWindow(QMainWindow):
                 "the current product before stopping."
             )
         )
+        sku_group = QGroupBox("Automatic SKU generation")
+        sku_layout = QVBoxLayout(sku_group)
+        sku_form = QGridLayout()
+        self.sku_shop_code = QLineEdit()
+        self.sku_shop_code.setMaxLength(3)
+        self.sku_start_values: dict[str, QSpinBox] = {}
+        for column, (key, label) in enumerate(
+            (
+                ("category", "Category start"),
+                ("brand", "Brand start"),
+                ("product", "Product start"),
+                ("variation", "Variation start"),
+            )
+        ):
+            field = QSpinBox()
+            field.setRange(1, 999)
+            self.sku_start_values[key] = field
+            sku_form.addWidget(QLabel(label), 0, column)
+            sku_form.addWidget(field, 1, column)
+        sku_form.addWidget(QLabel("3-letter shop code"), 2, 0)
+        sku_form.addWidget(self.sku_shop_code, 3, 0)
+        sku_layout.addLayout(sku_form)
+
+        matrix_tables = QHBoxLayout()
+        self.sku_category_table = QTableWidget(0, 2)
+        self.sku_category_table.setHorizontalHeaderLabels(["Category", "ID"])
+        self.sku_brand_table = QTableWidget(0, 2)
+        self.sku_brand_table.setHorizontalHeaderLabels(["Brand", "ID"])
+        for table in (self.sku_category_table, self.sku_brand_table):
+            table.setMaximumHeight(150)
+            table.setSelectionBehavior(
+                QAbstractItemView.SelectionBehavior.SelectRows
+            )
+            table.horizontalHeader().setSectionResizeMode(
+                0, QHeaderView.ResizeMode.Stretch
+            )
+            table.setColumnWidth(1, 65)
+        category_panel = QVBoxLayout()
+        category_panel.addWidget(QLabel("Category ID matrix"))
+        category_panel.addWidget(self.sku_category_table)
+        category_actions = QHBoxLayout()
+        self.add_sku_category_button = QPushButton("Add category")
+        self.remove_sku_category_button = QPushButton("Remove selected")
+        category_actions.addWidget(self.add_sku_category_button)
+        category_actions.addWidget(self.remove_sku_category_button)
+        category_panel.addLayout(category_actions)
+        brand_panel = QVBoxLayout()
+        brand_panel.addWidget(QLabel("Brand ID matrix"))
+        brand_panel.addWidget(self.sku_brand_table)
+        brand_actions = QHBoxLayout()
+        self.add_sku_brand_button = QPushButton("Add brand")
+        self.remove_sku_brand_button = QPushButton("Remove selected")
+        brand_actions.addWidget(self.add_sku_brand_button)
+        brand_actions.addWidget(self.remove_sku_brand_button)
+        brand_panel.addLayout(brand_actions)
+        matrix_tables.addLayout(category_panel)
+        matrix_tables.addLayout(brand_panel)
+        sku_layout.addLayout(matrix_tables)
+        self.sku_matrix_status = QLabel()
+        sku_layout.addWidget(self.sku_matrix_status)
+        self.save_sku_settings_button = QPushButton("Save SKU settings")
+        sku_layout.addWidget(self.save_sku_settings_button)
+        settings_layout.addWidget(sku_group)
 
         self.search_button = QPushButton("Search Products")
         self.select_results_button = QPushButton("Select up to fetch number")
@@ -363,6 +437,19 @@ class WorkerDesktopWindow(QMainWindow):
         self.retry_button.clicked.connect(self._retry_failed)
         self.stop_button.clicked.connect(self._stop_upload)
         self.reset_tables_button.clicked.connect(self._reset_tables)
+        self.add_sku_category_button.clicked.connect(
+            lambda: self._add_sku_matrix_row(self.sku_category_table, "category")
+        )
+        self.remove_sku_category_button.clicked.connect(
+            lambda: self._remove_sku_matrix_rows(self.sku_category_table)
+        )
+        self.add_sku_brand_button.clicked.connect(
+            lambda: self._add_sku_matrix_row(self.sku_brand_table, "brand")
+        )
+        self.remove_sku_brand_button.clicked.connect(
+            lambda: self._remove_sku_matrix_rows(self.sku_brand_table)
+        )
+        self.save_sku_settings_button.clicked.connect(self._save_sku_settings)
         self.setStyleSheet(
             """
             QMainWindow { background: #f3f6fb; }
@@ -755,6 +842,99 @@ class WorkerDesktopWindow(QMainWindow):
             return
         self._start_upload(codes)
 
+    def _display_sku_settings(self) -> None:
+        self.sku_shop_code.setText(self._sku_settings["shop_code"])
+        for key, field in self.sku_start_values.items():
+            field.setValue(self._sku_settings["starts"][key])
+        for table, group in (
+            (self.sku_category_table, "categories"),
+            (self.sku_brand_table, "brands"),
+        ):
+            entries = self._sku_settings[group]
+            table.setRowCount(len(entries))
+            for row, entry in enumerate(entries):
+                table.setItem(row, 0, QTableWidgetItem(entry["name"]))
+                table.setItem(row, 1, QTableWidgetItem(str(entry["id"])))
+        self.sku_matrix_status.setText(
+            self._sku_settings_error
+            or "New category and brand IDs are assigned automatically and saved."
+        )
+
+    def _collect_sku_settings(self) -> dict[str, Any]:
+        settings = dict(self._sku_settings)
+        settings["shop_code"] = self.sku_shop_code.text()
+        settings["starts"] = {
+            key: field.value() for key, field in self.sku_start_values.items()
+        }
+        for table, group in (
+            (self.sku_category_table, "categories"),
+            (self.sku_brand_table, "brands"),
+        ):
+            entries = []
+            for row in range(table.rowCount()):
+                name_item = table.item(row, 0)
+                id_item = table.item(row, 1)
+                name = name_item.text().strip() if name_item else ""
+                id_text = id_item.text().strip() if id_item else ""
+                if not name and not id_text:
+                    continue
+                if not name or not id_text:
+                    raise ValueError(
+                        f"Complete both the name and ID for every {group[:-1]} mapping."
+                    )
+                try:
+                    number = int(id_text)
+                except ValueError as error:
+                    raise ValueError(
+                        f"{group.title()} IDs must be integers from 1 to 999."
+                    ) from error
+                entries.append({"name": name, "id": number})
+            settings[group] = entries
+        return sku_matrix.validate_settings(settings)
+
+    def _add_sku_matrix_row(self, table: QTableWidget, group: str) -> None:
+        used = set()
+        for row in range(table.rowCount()):
+            item = table.item(row, 1)
+            if item:
+                try:
+                    used.add(int(item.text()))
+                except ValueError:
+                    continue
+        start = self.sku_start_values[group].value()
+        number = next((value for value in range(start, 1000) if value not in used), None)
+        if number is None:
+            self._show_message(f"No {group} IDs remain in the 3-digit range.")
+            return
+        row = table.rowCount()
+        table.insertRow(row)
+        table.setItem(row, 0, QTableWidgetItem(""))
+        table.setItem(row, 1, QTableWidgetItem(str(number)))
+        table.setCurrentCell(row, 0)
+
+    def _remove_sku_matrix_rows(self, table: QTableWidget) -> None:
+        rows = sorted(
+            {index.row() for index in table.selectionModel().selectedRows()},
+            reverse=True,
+        )
+        for row in rows:
+            table.removeRow(row)
+        if not rows:
+            self._show_message("Select one or more matrix rows to remove.")
+
+    def _save_sku_settings(self) -> None:
+        try:
+            self._sku_settings = sku_matrix.save_settings(
+                self._collect_sku_settings()
+            )
+        except (OSError, ValueError) as error:
+            self.sku_matrix_status.setText(str(error))
+            self._show_message(f"Could not save SKU settings: {error}")
+            return
+        self._sku_settings_error = ""
+        self._display_sku_settings()
+        self._show_message("SKU matrix settings saved.")
+
     def _start_upload(self, codes: list[str]) -> None:
         username = self.username.text().strip()
         password = self.password.text()
@@ -764,15 +944,23 @@ class WorkerDesktopWindow(QMainWindow):
             )
             return
         try:
+            if self._sku_settings_error:
+                raise ValueError(
+                    "Review and save a valid SKU matrix before uploading: "
+                    f"{self._sku_settings_error}"
+                )
             self.controller.start_upload(
                 codes,
                 self.create_number.value(),
                 username=username or None,
                 password=password or None,
+                sku_settings=self._collect_sku_settings(),
             )
         except (ValueError, OSError) as error:
             self._show_message(str(error))
             return
+        self._sku_settings = sku_matrix.load_settings()
+        self._display_sku_settings()
         self.username.clear()
         self.password.clear()
         self.sidebar.setCurrentRow(0)

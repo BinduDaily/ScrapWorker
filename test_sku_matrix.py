@@ -1,0 +1,153 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import sku_matrix
+
+
+class SkuMatrixTests(unittest.TestCase):
+    def test_generates_example_format_and_stable_variant_skus(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["categories"] = [{"name": "Shoes", "id": 1}]
+        settings["brands"] = [{"name": "Nike", "id": 2}]
+        settings["starts"]["product"] = 19
+        rows = [
+            {
+                "SKU": "PRD-1",
+                "Category": "Shoes",
+                "Brand": "Nike",
+                "Variants": json.dumps(
+                    [{"Color": f"Color {index}"} for index in range(1, 44)]
+                ),
+            }
+        ]
+
+        generated, updated = sku_matrix.apply_sku_matrix(rows, settings)
+        retried, _ = sku_matrix.apply_sku_matrix(rows, updated)
+        variants = json.loads(generated[0]["Variants"])
+
+        self.assertEqual(generated[0]["SKU"], "SKY-001002019000")
+        self.assertEqual(variants[42]["sku"], "SKY-001002019043")
+        self.assertEqual(generated, retried)
+        self.assertEqual(len({generated[0]["SKU"], *(item["sku"] for item in variants)}), 44)
+
+    def test_auto_assigns_editable_category_and_brand_matrix_ids(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["starts"].update(
+            {"category": 7, "brand": 11, "product": 3}
+        )
+        rows = [
+            {
+                "SKU": "PRD-1",
+                "Category": " Shoes ",
+                "Brand": "Nike",
+                "Variants": "[]",
+            },
+            {
+                "SKU": "PRD-2",
+                "Category": "Bags",
+                "Brand": "Adidas",
+                "Variants": "[]",
+            },
+        ]
+
+        generated, updated = sku_matrix.apply_sku_matrix(rows, settings)
+
+        self.assertEqual(generated[0]["SKU"], "SKY-007011003000")
+        self.assertEqual(generated[1]["SKU"], "SKY-008012003000")
+        self.assertEqual(updated["categories"], [
+            {"name": "Shoes", "id": 7},
+            {"name": "Bags", "id": 8},
+        ])
+        self.assertEqual(updated["brands"], [
+            {"name": "Nike", "id": 11},
+            {"name": "Adidas", "id": 12},
+        ])
+
+    def test_existing_product_skus_stay_stable_after_matrix_edits(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["categories"] = [{"name": "Shoes", "id": 1}]
+        settings["brands"] = [{"name": "Nike", "id": 2}]
+        row = {
+            "SKU": "PRD-1",
+            "Category": "Shoes",
+            "Brand": "Nike",
+            "Variants": "[]",
+        }
+        first, saved = sku_matrix.apply_sku_matrix([row], settings)
+        saved["categories"] = [{"name": "Shoes", "id": 5}]
+        saved["brands"] = [{"name": "Nike", "id": 6}]
+        retried, updated = sku_matrix.apply_sku_matrix(
+            [row, {**row, "SKU": "PRD-2"}], saved
+        )
+
+        self.assertEqual(retried[0]["SKU"], first[0]["SKU"])
+        self.assertEqual(retried[1]["SKU"], "SKY-005006001000")
+        self.assertEqual(updated["products"]["prd-1"]["category_id"], 1)
+
+    def test_matrix_cannot_reuse_a_historical_category_id_for_another_name(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["categories"] = [{"name": "Shoes", "id": 1}]
+        first, saved = sku_matrix.apply_sku_matrix(
+            [
+                {
+                    "SKU": "PRD-1",
+                    "Category": "Shoes",
+                    "Brand": "",
+                    "Variants": "[]",
+                }
+            ],
+            settings,
+        )
+        self.assertFalse(first[0].get("SKU Generation Error"))
+        saved["categories"] = [{"name": "Bags", "id": 1}]
+
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            sku_matrix.validate_settings(saved)
+
+    def test_invalid_product_generation_does_not_block_later_rows(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["starts"]["variation"] = 999
+        rows = [
+            {
+                "SKU": "PRD-TOO-MANY",
+                "Category": "Shoes",
+                "Brand": "",
+                "Variants": '[{"Size":"S"},{"Size":"M"}]',
+            },
+            {
+                "SKU": "PRD-OK",
+                "Category": "Shoes",
+                "Brand": "",
+                "Variants": "[]",
+            },
+        ]
+
+        generated, _ = sku_matrix.apply_sku_matrix(rows, settings)
+
+        self.assertIn("more variants", generated[0]["SKU Generation Error"])
+        self.assertEqual(generated[1]["SKU"], "SKY-001000001000")
+        self.assertNotIn("SKU Generation Error", generated[1])
+
+    def test_settings_are_saved_and_loaded_with_matrix_assignments(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["categories"] = [{"name": "Shoes", "id": 9}]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            sku_matrix.save_settings(settings, path)
+
+            loaded = sku_matrix.load_settings(path)
+
+        self.assertEqual(loaded, settings)
+
+    def test_rejects_non_three_letter_shop_code(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["shop_code"] = "SHOP"
+
+        with self.assertRaisesRegex(ValueError, "exactly three letters"):
+            sku_matrix.validate_settings(settings)
+
+
+if __name__ == "__main__":
+    unittest.main()

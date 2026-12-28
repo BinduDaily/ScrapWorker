@@ -73,10 +73,10 @@ opening Selenium; the output path must not already exist. SkyBuy `Price` maps to
 `form.base_price_bdt`; `Original Price` maps to `form.compare_at_price_bdt`.
 Weight values with `g` are converted to kilograms. Products without a positive
 selling price are rejected before the browser starts. Full detail fetching is
-on by default; `--skip-details` is an explicit opt-out. If SkyBuy's detail page
-is unavailable or its markup cannot be parsed, a full sync stops before
-launching Chrome; use `--skip-details` only to explicitly accept listing-only
-data.
+on by default; `--skip-details` is an explicit opt-out. If an individual
+SkyBuy detail page is unavailable or cannot be parsed, the worker warns and
+uses that product's listing data, leaving unavailable fields blank; it
+continues with the other products.
 
 Chrome must be installed. The owner panel's category and product list pages must
 expose a search field inside their table. The script does not use CN2BD's global
@@ -104,8 +104,10 @@ creating categories that do not already exist.
 Each product is attempted independently: a product or category failure is
 recorded immediately and the worker continues when the CN2BD browser session
 can be recovered. Partial failures produce a nonzero worker result while
-retaining per-product outcomes for retry. Cancellation finishes the current
-product before stopping.
+retaining per-product outcomes for retry. A stale element response during
+submission is not blindly retried, since CN2BD may already have saved the
+product; the worker checks for a redirect or success notification instead.
+Cancellation finishes the current product before stopping.
 
 ## Worker manager interface
 
@@ -159,6 +161,18 @@ current tables without deleting live output.
 Thumbnails, price, MOQ, and image/specification/variant counts remain visible.
 Fetch/create limits are enforced by the shared worker controller. Failures are
 recorded in the same persistent `worker_errors.log`.
+
+The desktop Settings page includes the SKU matrix. Its format is
+`SHOP-CCCBBBPPPVVV` (for example `SKY-001002019043`): a
+three-letter shop code followed by 3-digit category, brand, product, and
+variation IDs. Category and brand IDs are assigned automatically, saved, and
+editable in their matrices; product/variant assignments remain stable across
+retries. Previously assigned category/brand IDs are reserved, so changing a
+matrix cannot silently reuse an ID for a different name. The product row uses
+variation `000`, and each variant gets its own numbered SKU. Starting values
+and the shop code are configurable. Settings are stored in
+`~/.config/cn2bd-worker/sku_matrix.json`. This generator is enabled for desktop
+uploads; the web manager continues using its existing source SKUs.
 
 The desktop manager uses the same optional credential handling as the web
 manager. Both fields must be supplied together. They are not saved or put in

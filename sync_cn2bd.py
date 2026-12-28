@@ -1171,6 +1171,7 @@ def _submit_form(
     By: Any,
     WebDriverWait: Any,
     TimeoutException: Any,
+    StaleElementReferenceException: Any,
 ) -> None:
     buttons = driver.find_elements(By.TAG_NAME, "button")
     submit = next(
@@ -1191,11 +1192,14 @@ def _submit_form(
             By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
         )
     ]
-    submit.click()
     try:
-        WebDriverWait(driver, 15).until(
-            lambda browser: browser.current_url != old_url
-            or bool(
+        submit.click()
+    except StaleElementReferenceException:
+        pass
+
+    def has_new_notification(browser: Any) -> bool:
+        try:
+            return bool(
                 [
                     item
                     for item in browser.find_elements(
@@ -1204,15 +1208,25 @@ def _submit_form(
                     if item.text not in old_notifications
                 ]
             )
+        except StaleElementReferenceException:
+            return False
+
+    try:
+        WebDriverWait(driver, 15).until(
+            lambda browser: browser.current_url != old_url
+            or has_new_notification(browser)
         )
         if driver.current_url == old_url:
-            notifications = [
-                _text(item.text)
-                for item in driver.find_elements(
-                    By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
-                )
-                if item.is_displayed()
-            ]
+            try:
+                notifications = [
+                    _text(item.text)
+                    for item in driver.find_elements(
+                        By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
+                    )
+                    if item.is_displayed()
+                ]
+            except StaleElementReferenceException:
+                notifications = []
             if not any(
                 keyword in notification
                 for notification in notifications
@@ -1224,13 +1238,16 @@ def _submit_form(
         elif "/login" in driver.current_url:
             raise SyncError("CN2BD returned to the login page instead of saving the form.")
     except TimeoutException as error:
-        alerts = [
-            item.text
-            for item in driver.find_elements(
-                By.CSS_SELECTOR, "[role='alert'], .fi-fo-field-wrp-error-message"
-            )
-            if item.is_displayed() and item.text.strip()
-        ]
+        try:
+            alerts = [
+                item.text
+                for item in driver.find_elements(
+                    By.CSS_SELECTOR, "[role='alert'], .fi-fo-field-wrp-error-message"
+                )
+                if item.is_displayed() and item.text.strip()
+            ]
+        except StaleElementReferenceException:
+            alerts = []
         detail = "; ".join(alerts) or "The form did not confirm submission."
         raise SyncError(f"CN2BD did not confirm the save: {detail}") from error
 
@@ -1259,7 +1276,13 @@ def _create_category(
             WebDriverWait,
             TimeoutException,
         )
-    _submit_form(driver, By, WebDriverWait, TimeoutException)
+    _submit_form(
+        driver,
+        By,
+        WebDriverWait,
+        TimeoutException,
+        parts[3],
+    )
 
 
 def _cell_text(value: Any) -> str:
@@ -1853,7 +1876,13 @@ def _create_product(
                 TimeoutException,
             )
             step = "submitting the product form"
-            _submit_form(driver, By, WebDriverWait, TimeoutException)
+            _submit_form(
+                driver,
+                By,
+                WebDriverWait,
+                TimeoutException,
+                StaleElementReferenceException,
+            )
     except WebDriverException as error:
         raise SyncError(
             f"Product SKU {row['SKU']!r} failed while {step} "
@@ -2003,6 +2032,9 @@ def run_sync(
             sku = row.get("SKU", "").strip() or "(unknown SKU)"
             print(f"Checking CN2BD SKU: {sku}")
             try:
+                generation_error = row.get("SKU Generation Error", "").strip()
+                if generation_error:
+                    raise SyncError(f"SKU generation failed: {generation_error}")
                 _validate_upload_row(row)
                 path = category_path(row["Category"], keyword)
                 category, created_for_product = _ensure_category_path(
