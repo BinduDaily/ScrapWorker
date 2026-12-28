@@ -1,0 +1,21 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "CN2BD Selenium UI test (3 products)",
+			"type": "shell",
+			"command": ".venv/bin/python",
+			"args": [
+				"sync_cn2bd.py",
+				"--keyword",
+				"sneakers",
+				"--limit",
+				"3",
+				"--max-products",
+				"3"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		}
+	]
+}
