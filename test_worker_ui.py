@@ -798,7 +798,8 @@ class WorkerHttpHandlerTests(unittest.TestCase):
         self.assertEqual(status_root, 200)
         self.assertEqual(headers_root.get("x-content-type-options"), "nosniff")
         self.assertEqual(headers_root.get("referrer-policy"), "no-referrer")
-        self.assertIn(b"SKU matrix generation", body)
+        self.assertIn(b"SKU mode", body)
+        self.assertIn(b"Keep original scraped SKU", body)
 
         status_img, _, _ = self._request(
             "GET",
@@ -870,6 +871,88 @@ class WorkerHttpHandlerTests(unittest.TestCase):
                 data = json.loads(raw.decode("utf-8"))
                 self.assertEqual(data["username"], "admin@x.com")
                 self.assertEqual(data["password"], "secret")
+
+    def test_sku_settings_endpoint_persists_sku_mode(self) -> None:
+        host = f"127.0.0.1:{self.port}"
+        status_unauth, _, _ = self._request(
+            "GET", "/api/sku-settings", headers={"Host": host}
+        )
+        self.assertEqual(status_unauth, 403)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / "sku_matrix.json"
+            with patch.object(worker_ui.sku_matrix, "DEFAULT_SETTINGS_PATH", settings_path):
+                status_save, _, raw_save = self._request(
+                    "POST",
+                    "/api/sku-settings",
+                    body=json.dumps({"sku_mode": "original"}).encode("utf-8"),
+                    headers={"Host": host, "X-Worker-Token": self.token},
+                )
+                self.assertEqual(status_save, 200)
+                self.assertEqual(json.loads(raw_save.decode("utf-8"))["sku_mode"], "original")
+
+                status_get, _, raw_get = self._request(
+                    "GET",
+                    "/api/sku-settings",
+                    headers={"Host": host, "X-Worker-Token": self.token},
+                )
+                self.assertEqual(status_get, 200)
+                self.assertEqual(json.loads(raw_get.decode("utf-8"))["sku_mode"], "original")
+
+    def test_short_outcome_reason_and_uploaded_history_persistence(self) -> None:
+        self.assertEqual(
+            worker_ui.short_outcome_reason(
+                "SyncError: Product SKU 'SKY-1' failed: SyncError: Missing image"
+            ),
+            "Missing image",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            history_path = Path(tmp) / "uploaded_history.json"
+            worker_ui.save_uploaded_history(
+                {"101": {"code": "101", "sku": "SKY-1", "status": "created"}},
+                history_path,
+            )
+            self.assertEqual(history_path.stat().st_mode & 0o777, 0o600)
+            loaded = worker_ui.load_uploaded_history(history_path)
+            self.assertEqual(loaded["101"]["sku"], "SKY-1")
+
+    def test_controller_records_failure_reasons_and_progress_on_outcome(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "running"
+        controller._upload_sku_to_code = {"SKY-1": "1", "SKY-2": "2"}
+        controller._fetched_rows = {
+            "1": ({"code": "1"}, {"SKU": "SKY-1", "Product Name": "One"}),
+            "2": ({"code": "2"}, {"SKU": "SKY-2", "Product Name": "Two"}),
+        }
+        controller._progress = {
+            "phase": "upload",
+            "current": 0,
+            "total": 2,
+            "message": "Starting",
+        }
+
+        class FakeProc:
+            stdout = [
+                "Checking CN2BD SKU: SKY-1\n",
+                "Product outcome: SKY-1 | failed | SyncError: Category timeout\n",
+                "Checking CN2BD SKU: SKY-2\n",
+                "Product outcome: SKY-2 | created\n",
+            ]
+
+            def wait(self):
+                return 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(
+                worker_ui, "UPLOADED_HISTORY_PATH", Path(tmp) / "history.json"
+            ):
+                controller._read_output(FakeProc())
+                saved = worker_ui.load_uploaded_history(Path(tmp) / "history.json")
+        st = controller.status()
+        self.assertEqual(st["progress"]["current"], 2)
+        self.assertEqual(st["upload_outcomes"], {"1": "failed", "2": "created"})
+        self.assertEqual(st["upload_reasons"]["1"], "SyncError: Category timeout")
+        self.assertEqual(saved["2"]["sku"], "SKY-2")
 
 
 if __name__ == "__main__":

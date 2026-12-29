@@ -29,6 +29,15 @@ class WorkerDesktopTests(unittest.TestCase):
         )
         env_patch.start()
         self.addCleanup(env_patch.stop)
+        history_patch = patch("worker_ui.load_uploaded_history", return_value={})
+        history_patch.start()
+        self.addCleanup(history_patch.stop)
+        theme_patch = patch("worker_desktop._load_theme_pref", return_value="light")
+        theme_patch.start()
+        self.addCleanup(theme_patch.stop)
+        save_theme_patch = patch("worker_desktop._save_theme_pref")
+        save_theme_patch.start()
+        self.addCleanup(save_theme_patch.stop)
         self.controller = worker_ui.WorkerController()
         self.controller._state = "results"
         self.controller._results = [
@@ -45,10 +54,14 @@ class WorkerDesktopTests(unittest.TestCase):
     def _close_window(self) -> None:
         if self.window.winfo_exists():
             self.window._close()
+        try:
+            worker_desktop.ttk.Style.instance = None
+        except AttributeError:
+            pass
 
     def test_tkinter_shell_uses_bootstrap_theme_and_separate_pages(self) -> None:
         self.assertEqual(self.window.style.theme.name, "flatly")
-        self.assertEqual(self.window.workspace_tabs.index("end"), 3)
+        self.assertEqual(self.window.workspace_tabs.index("end"), 4)
         self.assertEqual(set(self.window._page_frames), {"workflow", "settings", "activity"})
         self.assertEqual(
             set(self.window.nav_buttons),
@@ -317,6 +330,92 @@ class WorkerDesktopTests(unittest.TestCase):
             self.window._load_env_config(show_message=True)
         self.assertEqual(self.window.username.get(), "")
         self.assertEqual(self.window.password.get(), "")
+
+    def test_original_sku_mode_toggles_controls_and_allows_upload_with_matrix_error(self) -> None:
+        self.window._sku_settings_error = "broken matrix"
+        self.window.sku_mode.set("original")
+        self.window._update_sku_mode_ui()
+        self.assertEqual(str(self.window.shop_code_entry.cget("state")), "disabled")
+        collected = self.window._collect_sku_settings()
+        self.assertEqual(collected["sku_mode"], "original")
+
+        with patch.object(self.controller, "start_upload", return_value=1234) as start_upload:
+            self.window._start_upload(["101"])
+        start_upload.assert_called_once()
+        self.assertEqual(start_upload.call_args.kwargs["sku_settings"]["sku_mode"], "original")
+
+    def test_summary_counters_reduce_remaining_and_show_reasons_and_sl(self) -> None:
+        self.window._upload_queue = {
+            "101": {"code": "101", "title": "First", "price": "100", "moq": "1"},
+            "202": {"code": "202", "title": "Second", "price": "200", "moq": "1"},
+            "303": {"code": "303", "title": "Third", "price": "300", "moq": "1"},
+        }
+        self.controller._upload_outcomes = {"101": "created", "202": "failed", "303": "running"}
+        self.controller._upload_reasons = {
+            "101": "Uploaded successfully",
+            "202": "SyncError: Category dropdown timed out",
+        }
+        self.window._refresh()
+
+        self.assertEqual(self.window._processed_text.get(), "2")
+        self.assertEqual(self.window._uploaded_text.get(), "1")
+        self.assertEqual(self.window._failed_text.get(), "1")
+        self.assertEqual(self.window._skipped_text.get(), "0")
+        self.assertEqual(self.window._queued_text.get(), "1")
+
+        row2 = self.window._tables["queue"].item("202", "values")
+        self.assertEqual(row2[0], "2")
+        self.assertIn("Category dropdown timed out", row2[-1])
+
+    def test_bulk_selection_and_connection_collapse_toggle(self) -> None:
+        self.window._upload_queue = {
+            "101": {"code": "101", "title": "First"},
+            "202": {"code": "202", "title": "Second"},
+        }
+        self.controller._upload_outcomes = {"101": "created", "202": "failed"}
+        self.window._refresh()
+
+        self.window._select_failed_in_queue()
+        self.assertEqual(self.window._selected_codes("queue"), ["202"])
+        self.window._invert_selection("queue")
+        self.assertEqual(self.window._selected_codes("queue"), ["101"])
+        self.window._remove_done_from_queue()
+        self.assertEqual(list(self.window._upload_queue), ["202"])
+        self.window._remove_failed_from_queue()
+        self.assertEqual(list(self.window._upload_queue), [])
+
+        self.window._toggle_connection_panel()
+        self.assertFalse(self.window._connection_expanded.get())
+        self.assertEqual(self.window._connection_toggle_btn.cget("text"), "Show")
+        self.window._toggle_connection_panel()
+        self.assertTrue(self.window._connection_expanded.get())
+
+    def test_theme_toggle_switches_light_and_dark_mode(self) -> None:
+        self.assertEqual(self.window._theme_name, "light")
+        self.window._toggle_theme()
+        self.assertEqual(self.window._theme_name, "dark")
+        self.assertEqual(self.window.style.theme.name, "darkly")
+        self.window._toggle_theme()
+        self.assertEqual(self.window._theme_name, "light")
+        self.assertEqual(self.window.style.theme.name, "flatly")
+
+    def test_continuous_progress_and_realtime_logs_update_on_retry(self) -> None:
+        self.controller._state = "running"
+        self.controller._progress = {
+            "phase": "upload",
+            "current": 1,
+            "total": 4,
+            "message": "Uploaded product image 3/5 for SKY-1.",
+        }
+        self.controller._append_log("Checking CN2BD SKU: SKY-1")
+        self.controller._append_log("Warning: variant prices skipped")
+        self.controller._append_log("Uploaded product image 3/5 for SKY-1.")
+        self.window._refresh()
+
+        self.assertGreater(float(self.window.progress_bar.cget("value")), 1.5)
+        self.assertGreater(float(self.window.sub_progress_bar.cget("value")), 60.0)
+        self.assertIn("warning", str(self.window.sub_progress_bar.cget("style")).casefold())
+        self.assertIn("Uploaded product image 3/5", self.window.logs.get("1.0", "end"))
 
 
 if __name__ == "__main__":

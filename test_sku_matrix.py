@@ -226,6 +226,38 @@ class SkuMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "0 to 999"):
             sku_matrix._positive_id(True, "Brand ID", allow_zero=True)
 
+    def test_original_sku_mode_preserves_scraped_skus_without_allocating_ids(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["sku_mode"] = "original"
+        rows = [
+            {
+                "SKU": "PRD-946456112072",
+                "Category": "Shoes",
+                "Brand": "Acme",
+                "Variants": '[{"Color":"Black","sku":"VAR-ORIG-1"}]',
+            }
+        ]
+        result, updated = sku_matrix.apply_sku_matrix(rows, settings)
+        self.assertEqual(result[0]["SKU"], "PRD-946456112072")
+        self.assertEqual(result[0]["Original SKU"], "PRD-946456112072")
+        self.assertIn("VAR-ORIG-1", result[0]["Variants"])
+        self.assertEqual(updated["products"], {})
+        self.assertEqual(updated["categories"], [])
+        self.assertEqual(updated["brands"], [])
+
+    def test_generate_sku_mode_keeps_original_sku_field(self) -> None:
+        settings = sku_matrix.default_settings()
+        rows = [{"SKU": "PRD-123", "Category": "Shoes", "Brand": "", "Variants": "[]"}]
+        result, _ = sku_matrix.apply_sku_matrix(rows, settings)
+        self.assertEqual(result[0]["Original SKU"], "PRD-123")
+        self.assertTrue(result[0]["SKU"].startswith("SKY-"))
+
+    def test_validate_settings_rejects_invalid_sku_mode(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["sku_mode"] = "random"
+        with self.assertRaisesRegex(ValueError, "generate' or 'original"):
+            sku_matrix.validate_settings(settings)
+
 
 if __name__ == "__main__":
     unittest.main()

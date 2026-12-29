@@ -37,6 +37,68 @@ THUMBNAIL_CONCURRENCY = 4
 _THUMBNAIL_SEMAPHORE = threading.BoundedSemaphore(THUMBNAIL_CONCURRENCY)
 HANDLER_SOCKET_TIMEOUT = 30
 MAX_UI_LOG_LINES = 5000
+UPLOADED_HISTORY_PATH = (
+    Path.home() / ".config" / "cn2bd-worker" / "uploaded_history.json"
+)
+
+
+def short_outcome_reason(reason: str, limit: int = 90) -> str:
+    """Turn verbose worker error lines into a concise, readable summary."""
+    text = " ".join(str(reason or "").split())
+    for prefix in ("Error:", "SyncError:", "ValueError:"):
+        if text.casefold().startswith(prefix.casefold()):
+            text = text[len(prefix):].strip()
+    if text.startswith("Product SKU ") and " failed:" in text:
+        text = text.split(" failed:", 1)[1].strip()
+        for prefix in ("SyncError:", "ValueError:"):
+            if text.casefold().startswith(prefix.casefold()):
+                text = text[len(prefix):].strip()
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip() + "…"
+    return text
+
+
+def load_uploaded_history(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load persistently recorded uploaded/skipped products keyed by SkyBuy code."""
+    history_path = Path(path) if path is not None else UPLOADED_HISTORY_PATH
+    if not history_path.exists():
+        return {}
+    try:
+        data = json.loads(history_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(k): dict(v) for k, v in data.items() if isinstance(v, dict)
+    }
+
+
+def save_uploaded_history(
+    history: dict[str, dict[str, Any]], path: Path | None = None
+) -> Path:
+    """Atomically save uploaded product history with mode 0o600."""
+    history_path = Path(path) if path is not None else UPLOADED_HISTORY_PATH
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(history, ensure_ascii=False, indent=2).encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".uploaded_history.", dir=str(history_path.parent)
+    )
+    try:
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, history_path)
+        os.chmod(history_path, 0o600)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return history_path
 
 ENV_PATH = ROOT / ".env"
 _ENV_FIELD_TO_KEY = {
@@ -489,14 +551,25 @@ PAGE = """<!doctype html>
           <small>Maximum number selected for one upload run (cannot exceed fetch number).</small>
           <input id="create-number" type="number" min="1" max="40" value="3" required>
         </label>
+        <label>SKU mode
+          <small>Shared with desktop manager (saved in sku_matrix.json).</small>
+          <select id="sku-mode">
+            <option value="generate">Generate new SKU (SHOP-CCCBBBPPPVVV)</option>
+            <option value="original">Keep original scraped SKU</option>
+          </select>
+        </label>
+      </div>
+      <div class="action-buttons" style="margin-top:10px">
+        <button id="save-sku-mode" class="secondary" type="button">Save SKU mode</button>
       </div>
       <p class="subtle" style="margin-top:12px">
-        Existing CN2BD SKUs are skipped. Failed products remain in the queue and can be retried;
+        Existing CN2BD SKUs are skipped. Original scraped SKUs are always retained in source data.
+        Failed products remain in the queue and can be retried;
         cancellation finishes the current product before stopping.
       </p>
       <p class="subtle" style="margin-top:8px">
-        <strong>Note:</strong> SKU matrix generation (<code>SHOP-CCCBBBPPPVVV</code>) is Desktop-only;
-        web uploads use source SKUs.
+        <strong>Note:</strong> Detailed category/brand ID matrix editing is in the desktop manager;
+        the mode above applies to both managers.
       </p>
     </section>
     <section id="view-activity" class="main-view" hidden>
@@ -1231,9 +1304,32 @@ async function saveEnvConfig() {
 }
 byId("load-env").addEventListener("click", () => loadEnvConfig(true));
 byId("save-env").addEventListener("click", saveEnvConfig);
+async function loadSkuMode() {
+  try {
+    const data = await requestJson("/api/sku-settings", {
+      headers: {"X-Worker-Token": TOKEN}
+    });
+    if (data.sku_mode === "original" || data.sku_mode === "generate") {
+      byId("sku-mode").value = data.sku_mode;
+    }
+  } catch (_error) {}
+}
+async function saveSkuMode() {
+  try {
+    const data = await requestJson("/api/sku-settings", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Worker-Token": TOKEN},
+      body: JSON.stringify({sku_mode: byId("sku-mode").value})
+    });
+    byId("sku-mode").value = data.sku_mode;
+    setMessage("Saved SKU mode: " + (data.sku_mode === "original" ? "Keep original scraped SKU." : "Generate new SKU."));
+  } catch (error) { setMessage(error.message); }
+}
+byId("save-sku-mode").addEventListener("click", saveSkuMode);
 for (const type of Object.keys(views)) updateTableView(type);
 buttonState();
 loadEnvConfig(false);
+loadSkuMode();
 setInterval(refresh, 1000);
 refresh();
 </script>
@@ -1382,6 +1478,7 @@ class WorkerController:
         self._results: list[dict[str, Any]] = []
         self._fetched_rows: dict[str, tuple[dict[str, Any], dict[str, str]]] = {}
         self._upload_outcomes: dict[str, str] = {}
+        self._upload_reasons: dict[str, str] = {}
         self._upload_sku_to_code: dict[str, str] = {}
         self._keyword = ""
         self._upload_url = sync_cn2bd.OWNER_URL
@@ -1429,6 +1526,7 @@ class WorkerController:
             self._results = []
             self._fetched_rows = {}
             self._upload_outcomes = {}
+            self._upload_reasons = {}
             self._upload_sku_to_code = {}
             self._return_code = None
             self._progress = {
@@ -1766,19 +1864,17 @@ class WorkerController:
                 self._append_log(line)
                 stripped = line.strip()
                 if stripped:
+                    history_record: dict[str, Any] | None = None
                     with self._lock:
                         if self._progress["phase"] == "upload":
                             if stripped.startswith("Checking CN2BD SKU:"):
-                                self._progress["current"] = min(
-                                    self._progress["total"],
-                                    self._progress["current"] + 1,
-                                )
                                 checking_sku = stripped.removeprefix(
                                     "Checking CN2BD SKU:"
                                 ).strip()
                                 code = self._upload_sku_to_code.get(checking_sku)
                                 if code is not None:
                                     self._upload_outcomes[code] = "running"
+                                    self._upload_reasons.pop(code, None)
                             elif stripped.startswith("Sync complete:"):
                                 self._progress["current"] = self._progress["total"]
                             elif stripped.startswith("Product outcome:"):
@@ -1787,6 +1883,8 @@ class WorkerController:
                                     sku = fields[0].removeprefix(
                                         "Product outcome:"
                                     ).strip()
+                                    outcome_status = fields[1].strip()
+                                    reason = fields[2].strip() if len(fields) >= 3 else ""
                                     code = self._upload_sku_to_code.get(sku)
                                     if code is None:
                                         code = next(
@@ -1798,8 +1896,53 @@ class WorkerController:
                                             None,
                                         )
                                     if code is not None:
-                                        self._upload_outcomes[code] = fields[1].strip()
+                                        self._upload_outcomes[code] = outcome_status
+                                        if reason:
+                                            self._upload_reasons[code] = reason
+                                        elif outcome_status == "created":
+                                            self._upload_reasons[code] = "Uploaded successfully"
+                                        elif outcome_status == "skipped":
+                                            self._upload_reasons[code] = "Already exists on CN2BD"
+                                        done_count = sum(
+                                            1
+                                            for val in self._upload_outcomes.values()
+                                            if val in {"created", "skipped", "failed"}
+                                        )
+                                        self._progress["current"] = min(
+                                            self._progress["total"], done_count
+                                        )
+                                        if outcome_status in {"created", "skipped"}:
+                                            row_data = (
+                                                self._fetched_rows.get(code, ({}, {}))[1]
+                                            )
+                                            history_record = {
+                                                "code": code,
+                                                "sku": sku,
+                                                "original_sku": str(
+                                                    row_data.get("Original SKU")
+                                                    or row_data.get("SKU")
+                                                    or f"PRD-{code}"
+                                                ),
+                                                "title": str(
+                                                    row_data.get("Product Name")
+                                                    or row_data.get("Product")
+                                                    or ""
+                                                ),
+                                                "category": str(row_data.get("Category") or ""),
+                                                "status": outcome_status,
+                                                "owner_url": self._upload_url,
+                                                "uploaded_at": time.strftime(
+                                                    "%Y-%m-%d %H:%M:%S"
+                                                ),
+                                            }
                             self._progress["message"] = stripped
+                    if history_record is not None:
+                        try:
+                            history = load_uploaded_history()
+                            history[history_record["code"]] = history_record
+                            save_uploaded_history(history)
+                        except OSError:
+                            pass
         return_code = process.wait()
         with self._lock:
             self._return_code = return_code
@@ -1877,6 +2020,7 @@ class WorkerController:
             self._results = []
             self._fetched_rows = {}
             self._upload_outcomes = {}
+            self._upload_reasons = {}
             self._upload_sku_to_code = {}
             self._keyword = ""
             self._fetch_number = 0
@@ -1898,6 +2042,7 @@ class WorkerController:
                 "result_count": len(self._results),
                 "fetched_count": len(self._fetched_rows),
                 "upload_outcomes": dict(self._upload_outcomes),
+                "upload_reasons": dict(self._upload_reasons),
                 "progress": dict(self._progress),
             }
 
@@ -2035,6 +2180,20 @@ def make_handler(controller: WorkerController, token: str):
                     self._json(load_env_config())
                 except (OSError, ValueError) as error:
                     self._json({"error": str(error)}, 500)
+            elif path.path == "/api/sku-settings":
+                if self.headers.get("X-Worker-Token") != token:
+                    self._json({"error": "Request token is missing or invalid."}, 403)
+                    return
+                try:
+                    settings = sku_matrix.load_settings()
+                    self._json(
+                        {
+                            "sku_mode": settings.get("sku_mode", "generate"),
+                            "shop_code": settings.get("shop_code", "SKY"),
+                        }
+                    )
+                except (OSError, ValueError) as error:
+                    self._json({"error": str(error)}, 500)
             else:
                 self._json({"error": "Not found."}, 404)
 
@@ -2083,13 +2242,29 @@ def make_handler(controller: WorkerController, token: str):
                     password = payload.get("password", "")
                     if not isinstance(username, str) or not isinstance(password, str):
                         raise ValueError("CN2BD sign-in fields must be text.")
+                    web_sku_settings = sku_matrix.load_settings()
                     pid = controller.start_upload(
                         codes,
                         create_number,
                         username=username or None,
                         password=password or None,
+                        sku_settings=web_sku_settings,
                     )
                     self._json({"pid": pid, "state": "running"}, 202)
+                elif self.path == "/api/sku-settings":
+                    mode = str(payload.get("sku_mode", "")).strip().casefold()
+                    if mode not in sku_matrix.SKU_MODES:
+                        raise ValueError("SKU mode must be 'generate' or 'original'.")
+                    settings = sku_matrix.load_settings()
+                    settings["sku_mode"] = mode
+                    saved = sku_matrix.save_settings(settings)
+                    self._json(
+                        {
+                            "saved": True,
+                            "sku_mode": saved["sku_mode"],
+                            "shop_code": saved["shop_code"],
+                        }
+                    )
                 elif self.path == "/api/env":
                     values = {}
                     for field in _ENV_FIELD_TO_KEY:

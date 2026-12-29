@@ -18,10 +18,12 @@ DEFAULT_SETTINGS_PATH = (
     Path.home() / ".config" / "cn2bd-worker" / "sku_matrix.json"
 )
 ID_FIELDS = ("category", "brand", "product", "variation")
+SKU_MODES = ("generate", "original")
 
 
 def default_settings() -> dict[str, Any]:
     return {
+        "sku_mode": "generate",
         "shop_code": "SKY",
         "starts": {name: 1 for name in ID_FIELDS},
         "categories": [],
@@ -54,6 +56,10 @@ def validate_settings(settings: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(settings, dict):
         raise ValueError("SKU matrix settings must be an object.")
     normalized = default_settings()
+    sku_mode = str(settings.get("sku_mode") or "generate").strip().casefold()
+    if sku_mode not in SKU_MODES:
+        raise ValueError("SKU mode must be 'generate' or 'original'.")
+    normalized["sku_mode"] = sku_mode
     normalized["shop_code"] = str(settings.get("shop_code", "SKY")).strip().upper()
     if not re.fullmatch(r"[A-Z]{3}", normalized["shop_code"]):
         raise ValueError("Shop code must be exactly three letters (A-Z).")
@@ -320,6 +326,16 @@ def apply_sku_matrix(
     rows: list[dict[str, str]], settings: dict[str, Any]
 ) -> tuple[list[dict[str, str]], dict[str, Any]]:
     state = validate_settings(settings)
+    if state["sku_mode"] == "original":
+        preserved: list[dict[str, str]] = []
+        for source_row in rows:
+            row = dict(source_row)
+            row.pop("SKU Generation Error", None)
+            source_sku = row.get("SKU", "").strip()
+            if source_sku:
+                row.setdefault("Original SKU", source_sku)
+            preserved.append(row)
+        return preserved, state
     output: list[dict[str, str]] = []
     for source_row in rows:
         row = dict(source_row)
@@ -433,6 +449,7 @@ def apply_sku_matrix(
                 state["brands"] = staged_brands
                 state["products"][product_key] = product_assignment
             state["variants"][product_key] = staged_variants
+            row.setdefault("Original SKU", source_sku)
             row["SKU"] = f"{prefix}000"
             row["Variants"] = json.dumps(
                 variants, ensure_ascii=False, separators=(",", ":")

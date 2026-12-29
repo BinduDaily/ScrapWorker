@@ -450,8 +450,11 @@ def _set_field(
         from selenium.webdriver.common.keys import Keys
 
         control.send_keys(Keys.CONTROL, "a")
-    else:
-        control.clear()
+        control.send_keys(value)
+        return True
+    if _js_set_value(driver, control, value):
+        return True
+    control.clear()
     control.send_keys(value)
     return True
 
@@ -507,6 +510,40 @@ const findRichEditor = (element) => {
 """
 
 
+def _js_click(driver: Any, element: Any) -> None:
+    """Click via JS to bypass Filament v4 overlays/tooltips; fallback for test doubles."""
+    execute = getattr(driver, "execute_script", None)
+    if callable(execute) and execute("arguments[0].click(); return true;", element):
+        return
+    element.click()
+
+
+def _js_set_value(driver: Any, element: Any, value: str) -> bool:
+    """Set input/textarea value via native prototype setter to avoid slow/hanging send_keys."""
+    execute = getattr(driver, "execute_script", None)
+    if not callable(execute):
+        return False
+    return bool(
+        execute(
+            "const el = arguments[0];"
+            "const val = arguments[1];"
+            "if (!el) return false;"
+            "const tag = (el.tagName || '').toLowerCase();"
+            "const proto = tag === 'textarea' "
+            "  ? HTMLTextAreaElement.prototype "
+            "  : HTMLInputElement.prototype;"
+            "const desc = Object.getOwnPropertyDescriptor(proto, 'value');"
+            "if (desc && desc.set) { desc.set.call(el, val); } else { el.value = val; }"
+            "el.dispatchEvent(new Event('input', {bubbles: true}));"
+            "el.dispatchEvent(new Event('change', {bubbles: true}));"
+            "el.dispatchEvent(new Event('blur', {bubbles: true}));"
+            "return true;",
+            element,
+            value,
+        )
+    )
+
+
 def _set_field_id(
     driver: Any,
     field_id: str,
@@ -545,7 +582,7 @@ def _set_field_id(
                 )
                 if expand is None:
                     continue
-                expand.click()
+                _js_click(driver, expand)
                 try:
                     WebDriverWait(driver, 10).until(
                         lambda browser: _visible_field_control(
@@ -635,8 +672,11 @@ def _set_field_id(
         from selenium.webdriver.common.keys import Keys
 
         control.send_keys(Keys.CONTROL, "a")
-    else:
-        control.clear()
+        control.send_keys(value)
+        return True
+    if _js_set_value(driver, control, value):
+        return True
+    control.clear()
     control.send_keys(value)
     return True
 
@@ -1374,19 +1414,33 @@ def _fill_table_search(
     WebDriverWait: Any,
     TimeoutException: Any,
 ) -> Any:
-    from selenium.webdriver.common.keys import Keys
-
     last_value = ""
     for attempt in range(2):
         search = _wait_for_table_search(
             driver, By, WebDriverWait, TimeoutException
         )
         try:
-            search.click()
-            search.send_keys(Keys.CONTROL, "a")
-            search.send_keys(search_term)
+            _set_via_native_setter = callable(getattr(driver, "execute_script", None))
+            if _set_via_native_setter:
+                driver.execute_script(
+                    "const input = arguments[0];"
+                    "const value = arguments[1];"
+                    "const setter = Object.getOwnPropertyDescriptor("
+                    "HTMLInputElement.prototype, 'value').set;"
+                    "setter.call(input, value);"
+                    "input.dispatchEvent(new Event('input', {bubbles: true}));"
+                    "input.dispatchEvent(new Event('change', {bubbles: true}));",
+                    search,
+                    search_term,
+                )
+            else:
+                from selenium.webdriver.common.keys import Keys
+
+                search.click()
+                search.send_keys(Keys.CONTROL, "a")
+                search.send_keys(search_term)
             try:
-                WebDriverWait(driver, 5).until(
+                WebDriverWait(driver, 8).until(
                     lambda browser: _find_table_search(browser, By)
                     .get_attribute("value")
                     .strip()
@@ -1396,7 +1450,7 @@ def _fill_table_search(
             except TimeoutException:
                 current = _find_table_search(driver, By)
                 last_value = current.get_attribute("value").strip()
-                if last_value != search_term:
+                if last_value != search_term and _set_via_native_setter:
                     driver.execute_script(
                         "const input = arguments[0];"
                         "const value = arguments[1];"
@@ -1555,7 +1609,7 @@ def _search_index(
                 if unverified_since is None:
                     unverified_since = now
                     return None
-                if now - unverified_since >= 3.0:
+                if now - unverified_since >= 12.0:
                     return "unverified"
                 return None
             unverified_since = None
@@ -1704,27 +1758,27 @@ def _submit_form(
             old_notifications.append(item.text)
         except StaleElementReferenceException:
             continue
+    _wait_for_livewire_idle(driver, By, timeout=3.0)
+    _scroll_to_center(driver, submit)
     try:
-        submit.click()
+        _js_click(driver, submit)
     except StaleElementReferenceException:
         pass
 
     def has_new_notification(browser: Any) -> bool:
         try:
-            return bool(
-                [
-                    item
-                    for item in browser.find_elements(
-                        By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
-                    )
-                    if item.text not in old_notifications
-                ]
-            )
+            for item in browser.find_elements(
+                By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
+            ):
+                txt = item.text
+                if txt and txt not in old_notifications and "upload complete" not in _text(txt):
+                    return True
+            return False
         except StaleElementReferenceException:
             return False
 
     try:
-        WebDriverWait(driver, 15).until(
+        WebDriverWait(driver, 30).until(
             lambda browser: browser.current_url != old_url
             or has_new_notification(browser)
         )
@@ -1732,11 +1786,14 @@ def _submit_form(
         if current_url == old_url:
             notifications: list[str] = []
             for item in driver.find_elements(
-                By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
+                By.CSS_SELECTOR,
+                "[role='alert'], .fi-no-notification, .fi-fo-field-wrp-error-message, .fi-fo-field-error-message",
             ):
                 try:
                     if item.is_displayed():
-                        notifications.append(_text(item.text))
+                        raw = item.text.strip()
+                        if raw and raw not in old_notifications and "upload complete" not in _text(raw):
+                            notifications.append(_text(raw))
                 except StaleElementReferenceException:
                     continue
             if not any(
@@ -1744,8 +1801,9 @@ def _submit_form(
                 for notification in notifications
                 for keyword in ("created", "saved", "success")
             ):
+                detail = "; ".join(notifications) or "no confirmation text"
                 raise SyncError(
-                    "CN2BD showed a notification but did not confirm a successful save."
+                    f"CN2BD showed a notification but did not confirm a successful save ({detail})."
                 )
         elif "/login" in current_url:
             raise SyncError("CN2BD returned to the login page instead of saving the form.")
@@ -1755,11 +1813,14 @@ def _submit_form(
             return
         alerts: list[str] = []
         for item in driver.find_elements(
-            By.CSS_SELECTOR, "[role='alert'], .fi-fo-field-wrp-error-message"
+            By.CSS_SELECTOR,
+            "[role='alert'], .fi-fo-field-wrp-error-message, .fi-fo-field-error-message, [data-validation-error]",
         ):
             try:
                 if item.is_displayed() and item.text.strip():
-                    alerts.append(item.text)
+                    raw = item.text.strip()
+                    if "upload complete" not in _text(raw):
+                        alerts.append(raw)
             except StaleElementReferenceException:
                 continue
         detail = "; ".join(alerts) or "The form did not confirm submission."
@@ -1903,10 +1964,12 @@ def _variant_form_rows(row: dict[str, str]) -> list[dict[str, str]]:
 
 
 def _scroll_to_center(driver: Any, element: Any) -> None:
-    driver.execute_script(
-        "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});",
-        element,
-    )
+    execute = getattr(driver, "execute_script", None)
+    if callable(execute):
+        execute(
+            "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});",
+            element,
+        )
 
 
 def _repeater_container(driver: Any, container_id: str, By: Any) -> Any:
@@ -1970,10 +2033,7 @@ def _resize_repeater(
             break
         button = _repeater_add_button(container, add_label, By)
         _scroll_to_center(driver, button)
-        if not driver.execute_script(
-            "arguments[0].click(); return true;", button
-        ):
-            button.click()
+        _js_click(driver, button)
         try:
             WebDriverWait(driver, REPEATER_WAIT_SECONDS).until(
                 lambda _browser: len(
@@ -2001,8 +2061,13 @@ def _resize_repeater(
                 f"{previous_count}) at {driver.current_url}."
             ) from error
         container = _repeater_container(driver, container_id, By)
+    delete_retries = 0
     while len(container.find_elements(By.CSS_SELECTOR, row_selector)) > target_count:
+        _wait_for_livewire_idle(driver, By, timeout=2.0)
+        container = _repeater_container(driver, container_id, By)
         previous_count = len(container.find_elements(By.CSS_SELECTOR, row_selector))
+        if previous_count <= target_count:
+            break
         delete_buttons = container.find_elements(
             By.CSS_SELECTOR, "button[aria-label='Delete']"
         )
@@ -2010,9 +2075,9 @@ def _resize_repeater(
         if button is None:
             raise SyncError(f"Could not remove an unused row in {container_id!r}.")
         _scroll_to_center(driver, button)
-        button.click()
+        _js_click(driver, button)
         try:
-            WebDriverWait(driver, 10).until(
+            WebDriverWait(driver, 15).until(
                 lambda _browser: len(
                     _repeater_container(driver, container_id, By).find_elements(
                         By.CSS_SELECTOR, row_selector
@@ -2020,7 +2085,18 @@ def _resize_repeater(
                 )
                 < previous_count
             )
+            delete_retries = 0
         except TimeoutException as error:
+            current_count = len(
+                _repeater_container(driver, container_id, By).find_elements(
+                    By.CSS_SELECTOR, row_selector
+                )
+            )
+            if delete_retries < 2 and current_count >= previous_count:
+                delete_retries += 1
+                time.sleep(0.4)
+                container = _repeater_container(driver, container_id, By)
+                continue
             raise SyncError(f"CN2BD did not remove an empty {container_id!r} row.") from error
         container = _repeater_container(driver, container_id, By)
     return container
@@ -2053,16 +2129,27 @@ def _expand_section(
     )
     if expand is None:
         return
-    expand.click()
+    _wait_for_livewire_idle(driver, By, timeout=2.0)
+    _scroll_to_center(driver, expand)
+    _js_click(driver, expand)
     try:
-        WebDriverWait(driver, 10).until(
+        WebDriverWait(driver, 15).until(
             lambda _browser: any(
                 button.get_attribute("aria-label") == "Collapse section"
                 for button in sections[0].find_elements(By.TAG_NAME, "button")
             )
         )
-    except TimeoutException as error:
-        raise SyncError(f"Could not expand CN2BD section {heading_id!r}.") from error
+    except TimeoutException:
+        _js_click(driver, expand)
+        try:
+            WebDriverWait(driver, 10).until(
+                lambda _browser: any(
+                    button.get_attribute("aria-label") == "Collapse section"
+                    for button in sections[0].find_elements(By.TAG_NAME, "button")
+                )
+            )
+        except TimeoutException as error:
+            raise SyncError(f"Could not expand CN2BD section {heading_id!r}.") from error
 
 
 def _set_control_value(control: Any, value: str) -> None:
@@ -2392,6 +2479,7 @@ def _select_shop_option(
     """Best-effort selection of the CN2BD storefront shop (e.g. 'skybuy')."""
     if not shop_name:
         return
+    _wait_for_livewire_idle(driver, By, timeout=2.0)
     try:
         _select_id_option(
             driver,
@@ -2524,8 +2612,10 @@ def _wait_for_image_upload(
     StaleElementReferenceException: Any,
 ) -> None:
     expected_filename = _text(filename)
+    toast_seen_at: float | None = None
 
     def upload_completed(browser: Any) -> bool:
+        nonlocal toast_seen_at
         if _CANCEL_REQUESTED.is_set():
             return True
         try:
@@ -2539,21 +2629,28 @@ def _wait_for_image_upload(
                 if notification.is_displayed()
             )
             if toast_complete:
+                now = time.monotonic()
+                if toast_seen_at is None:
+                    toast_seen_at = now
+                error_items = browser.find_elements(
+                    By.CSS_SELECTOR,
+                    ".filepond--item[data-filepond-item-state='processing-error']",
+                )
+                if any(
+                    expected_filename in _text(getattr(item, "text", ""))
+                    or not _text(getattr(item, "text", ""))
+                    for item in error_items
+                ):
+                    raise SyncError(
+                        f"CN2BD failed to attach uploaded image {filename!r}."
+                    )
                 pending_items = browser.find_elements(
                     By.CSS_SELECTOR,
                     ".filepond--item[data-filepond-item-state='processing'], "
                     ".filepond--item[data-filepond-item-state='processing-queued']",
                 )
-                if pending_items:
+                if pending_items and (now - toast_seen_at) < 4.0:
                     return False
-                error_items = browser.find_elements(
-                    By.CSS_SELECTOR,
-                    ".filepond--item[data-filepond-item-state='processing-error']",
-                )
-                if error_items:
-                    raise SyncError(
-                        f"CN2BD failed to attach uploaded image {filename!r}."
-                    )
                 return True
             complete_items = browser.find_elements(
                 By.CSS_SELECTOR,
