@@ -1,7 +1,10 @@
 import csv
+import http.client
 import json
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -299,6 +302,63 @@ class ScraperTests(unittest.TestCase):
         )
         self.assertEqual(description, "<p>Source description</p>")
 
+    def test_description_request_accepts_nested_api_payloads(self) -> None:
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def read(self):
+                return b'{"result":{"html":"<p>Nested source description</p>"}}'
+
+        with patch(
+            "scraper.urllib.request.urlopen", return_value=FakeResponse()
+        ):
+            description = scraper.fetch_description_html("abb-974472493914", 20)
+
+        self.assertEqual(description, "<p>Nested source description</p>")
+
+    def test_image_only_description_is_not_misreported_as_text(self) -> None:
+        description, images = scraper.parse_description_markup(
+            '<div id="offer-template-0"></div><p>'
+            '<img src="https://example.com/detail-1.jpg">'
+            '<img data-original="https://example.com/detail-2.jpg">'
+            "</p>"
+        )
+
+        self.assertEqual(description, "")
+        self.assertEqual(
+            images,
+            [
+                "https://example.com/detail-1.jpg",
+                "https://example.com/detail-2.jpg",
+            ],
+        )
+
+    def test_description_html_keeps_supplier_images_and_drops_active_markup(self) -> None:
+        sanitized = scraper.sanitize_description_html(
+            '<div><script>alert("bad")</script>'
+            '<img src="https://cbu01.alicdn.com/detail.jpg" '
+            'onerror="alert(1)" style="display:block;width:100%">'
+            '<a href="javascript:alert(1)">Details</a></div>'
+        )
+
+        self.assertEqual(
+            sanitized,
+            '<div><img src="https://cbu01.alicdn.com/detail.jpg" '
+            'style="display:block;width:100%"><a>Details</a></div>',
+        )
+
+    def test_description_parser_rejects_backslash_placeholder_garbage(self) -> None:
+        description, images = scraper.parse_description_markup(
+            "<div>\\ &nbsp; \\ \\</div>"
+        )
+
+        self.assertEqual(description, "")
+        self.assertEqual(images, [])
+
     def test_description_api_failure_does_not_discard_product_details(self) -> None:
         class FakeResponse:
             def __enter__(self):
@@ -338,6 +398,217 @@ class ScraperTests(unittest.TestCase):
                 header = next(csv.reader(csv_file))
 
         self.assertEqual(header, list(scraper.HEADERS))
+
+    def test_redirect_handler_blocks_downgrade_foreign_host_userinfo_and_odd_port(self) -> None:
+        handler = scraper._SkyBuyRedirectHandler()
+        req = urllib.request.Request("https://skybuybd.com/product/abb-1")
+        for bad_target in (
+            "http://skybuybd.com/product/abb-1",
+            "https://evil.example/product/abb-1",
+            "https://127.0.0.1/admin",
+            "https://user:pass@skybuybd.com/product/abb-1",
+            "https://skybuybd.com:8443/product/abb-1",
+            "https://skybuybd.com\\@evil.example/",
+        ):
+            with self.subTest(target=bad_target):
+                with self.assertRaises(scraper.ScrapeError):
+                    handler.redirect_request(req, None, 302, "Found", {}, bad_target)
+
+        allowed = handler.redirect_request(
+            req, None, 302, "Found", {}, "https://www.skybuybd.com/product/abb-2"
+        )
+        self.assertIsNotNone(allowed)
+        self.assertEqual(allowed.full_url, "https://www.skybuybd.com/product/abb-2")
+
+    def test_bounded_body_read_rejects_oversized_response(self) -> None:
+        class BigResponse:
+            def read(self, size: int = -1) -> bytes:
+                return b"x" * (size if size > 0 else 1024)
+
+        with self.assertRaisesRegex(scraper.ScrapeError, "maximum allowed size"):
+            scraper._read_bounded_body(BigResponse(), max_bytes=100)
+
+    def test_sanitize_description_html_drops_noscript_bad_urls_and_risky_styles(self) -> None:
+        sanitized = scraper.sanitize_description_html(
+            '<div>'
+            '<noscript><img src="https://cbu01.alicdn.com/sneaky.jpg"></noscript>'
+            '<a href="https://skybuybd.com/product/abb-1">Valid</a>'
+            '<a href="https://skybuybd.com:8443/bad">Odd port</a>'
+            '<a href="https://skybuybd.com/\\bad">Backslash</a>'
+            '<p style="color:#111;margin:-20px;position:fixed;display:block">Text</p>'
+            '</div>'
+        )
+
+        self.assertNotIn("sneaky.jpg", sanitized)
+        self.assertIn('rel="noopener noreferrer"', sanitized)
+        self.assertNotIn(":8443", sanitized)
+        self.assertNotIn("\\bad", sanitized)
+        self.assertNotIn("margin:-20px", sanitized)
+        self.assertNotIn("position:fixed", sanitized)
+        self.assertIn('style="color:#111;display:block"', sanitized)
+
+    def test_csv_formula_neutralization_preserves_negative_numbers(self) -> None:
+        products = [
+            {
+                "code": 1,
+                "title": "=SUM(1,2)",
+                "brand": "+cmd",
+                "category": "@calc",
+                "description": "-cmd|foo",
+                "price": -12.5,
+            }
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "safe.csv"
+            scraper.write_csv(products, "test", output)
+            with output.open(encoding="utf-8-sig", newline="") as csv_file:
+                row = next(csv.DictReader(csv_file))
+
+        self.assertEqual(row["Product"], "'=SUM(1,2)")
+        self.assertEqual(row["Brand"], "'+cmd")
+        self.assertEqual(row["Category"], "'@calc")
+        self.assertEqual(row["Description"], "'-cmd|foo")
+        self.assertEqual(scraper._neutralize_csv_cell("-12.50"), "-12.50")
+
+    def test_image_urls_and_metadata_reject_unsafe_schemes(self) -> None:
+        urls = scraper._image_urls(
+            [
+                "javascript:alert(1)",
+                "data:image/svg+xml,<svg>",
+                "file:///etc/passwd",
+                "https://cbu01.alicdn.com/ok.jpg",
+            ]
+        )
+        self.assertEqual(urls, ["https://cbu01.alicdn.com/ok.jpg"])
+
+        row = scraper.product_to_row(
+            {"code": 1, "title": "Test"},
+            "shoes",
+            {
+                "canonical_url": "javascript:alert(1)",
+                "metadata": {
+                    "og:url": "data:text/html,hi",
+                    "og:image": "file:///etc/passwd",
+                },
+            },
+        )
+        self.assertEqual(row["Canonical URL"], "")
+        self.assertEqual(row["Open Graph URL"], "")
+        self.assertEqual(row["Open Graph Image"], "")
+
+    def test_fallback_product_url_uses_obfuscated_page_code(self) -> None:
+        row = scraper.product_to_row({"code": 1038717608943, "title": "Shoe"}, "shoes")
+        self.assertEqual(
+            row["Product URL"],
+            "https://skybuybd.com/product/abb-06583262153498",
+        )
+
+    def test_fetch_search_page_retries_timeout_and_incomplete_read(self) -> None:
+        class GoodResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def read(self, _size: int = -1):
+                return b'{"result":{"products":[{"code":1}]}}'
+
+        with (
+            patch(
+                "scraper.urllib.request.urlopen",
+                side_effect=[
+                    TimeoutError("read timed out"),
+                    http.client.IncompleteRead(b"partial"),
+                    GoodResponse(),
+                ],
+            ),
+            patch("scraper.time.sleep") as sleep_mock,
+        ):
+            result = scraper.fetch_search_page("shoes", 1, 5)
+
+        self.assertEqual(result["products"], [{"code": 1}])
+        self.assertEqual(sleep_mock.call_count, 2)
+
+    def test_retry_delay_honors_retry_after_header_capped(self) -> None:
+        self.assertEqual(scraper._retry_delay(0, {"Retry-After": "7"}), 7.0)
+        self.assertEqual(
+            scraper._retry_delay(0, {"Retry-After": "999"}),
+            scraper.MAX_RETRY_AFTER_SECONDS,
+        )
+
+    def test_fetch_products_rejects_bool_and_stops_at_limit(self) -> None:
+        with self.assertRaises(scraper.ScrapeError):
+            scraper.fetch_products("shoes", True, 2, 10)  # type: ignore[arg-type]
+
+        with patch(
+            "scraper.fetch_search_page",
+            return_value={"perPage": True, "totalFound": 10, "products": [{"code": 1}]},
+        ):
+            with self.assertRaises(scraper.ScrapeError):
+                scraper.fetch_products("shoes", 0, 2, 10)
+
+        calls: list[int] = []
+
+        def fake_page(_kw: str, page: int, _timeout: float):
+            calls.append(page)
+            return {
+                "perPage": 2,
+                "totalFound": 20,
+                "products": [{"code": page * 10 + 1}, {"code": page * 10 + 2}],
+            }
+
+        with patch("scraper.fetch_search_page", side_effect=fake_page):
+            products = scraper.fetch_products("shoes", 2, 4, 10)
+
+        self.assertEqual(len(products), 2)
+        self.assertEqual(calls, [1])
+
+    def test_next_flight_parser_skips_bad_push_and_matches_expected_code(self) -> None:
+        related = {
+            "code": "abb-111",
+            "title": "Related item",
+            "specifications": {"Material": "Cotton"},
+            "images": ["https://images.example/related.jpg"],
+        }
+        target = {
+            "code": "abb-222",
+            "title": "Target item",
+            "specifications": {"Material": "Leather"},
+            "images": ["https://images.example/target.jpg"],
+        }
+        flight_text = (
+            "1:" + json.dumps(related, separators=(",", ":")) + "\n"
+            "2:" + json.dumps(target, separators=(",", ":")) + "\n"
+        )
+        script_data = json.dumps([1, flight_text])
+        markup = (
+            "<html><body><h1>Target item</h1>"
+            "<script>self.__next_f.push([unclosed"
+            f"</script><script>self.__next_f.push({script_data})</script>"
+            "</body></html>"
+        )
+
+        details = scraper.parse_product_page(markup, expected_code="222")
+        self.assertIsNotNone(details)
+        assert details is not None
+        self.assertEqual(details["title"], "Target item")
+        self.assertEqual(details["product_data"]["code"], "abb-222")
+
+    def test_product_to_row_keeps_detail_fields_when_listing_is_blank(self) -> None:
+        row = scraper.product_to_row(
+            {"code": "abb-1", "title": "Bag", "brand": "", "stock_qty": None},
+            "bags",
+            {"product_data": {"brand": "Acme", "stock_qty": 42}},
+        )
+        self.assertEqual(row["Brand"], "Acme")
+        self.assertEqual(row["Stock"], "42")
+
+    def test_parse_description_markup_keeps_prose_words_null_and_undefined(self) -> None:
+        text, _ = scraper.parse_description_markup(
+            "<p>Zero null defects and undefined fit issues.</p><span>null</span>"
+        )
+        self.assertEqual(text, "Zero null defects and undefined fit issues.")
 
 
 if __name__ == "__main__":

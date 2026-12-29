@@ -1,5 +1,7 @@
+import http.client
 import json
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -305,6 +307,36 @@ class WorkerUiTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot be uploaded again"):
             controller.start_upload(["1"], 2)
 
+    def test_start_upload_marks_selected_outcomes_pending(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "fetched"
+        controller._keyword = "sneakers"
+        controller._upload_url = "https://cn2bd.com/owner"
+        controller._fetch_number = 1
+        controller._fetched_rows = {
+            "1": (
+                {"code": 1},
+                {
+                    "SKU": "PRD-1",
+                    "Product Name": "Product 1",
+                    "Price": "BDT 100.00",
+                    "Category": "sneakers",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+        }
+        process = MagicMock()
+        process.pid = 1234
+        process.stdout = []
+        process.wait.return_value = 0
+
+        with patch("worker_ui.subprocess.Popen", return_value=process):
+            controller.start_upload(["1"], 1)
+
+        self.assertEqual(controller.status()["upload_outcomes"], {"1": "pending"})
+
     def test_credentials_are_sent_through_stdin_not_worker_arguments(self) -> None:
         controller = worker_ui.WorkerController()
         controller._state = "fetched"
@@ -404,12 +436,12 @@ class WorkerUiTests(unittest.TestCase):
         controller._process = MagicMock(pid=4321)
         controller._process.poll.return_value = None
 
-        with patch("worker_ui.os.kill") as kill:
+        with patch("worker_ui.os.killpg") as killpg:
             message = controller.stop()
 
         self.assertIn("current product will finish first", message)
         self.assertEqual(controller.status()["state"], "stopping")
-        kill.assert_called_once_with(4321, worker_ui.signal.SIGINT)
+        killpg.assert_called_once_with(4321, worker_ui.signal.SIGINT)
 
     def test_upload_progress_counts_products_and_finishes_at_total(self) -> None:
         controller = worker_ui.WorkerController()
@@ -553,6 +585,235 @@ class WorkerUiTests(unittest.TestCase):
             any("Error details saved to" in entry["line"]
                 for entry in controller.logs_after(0))
         )
+
+    def test_thumbnail_url_rejects_path_traversal(self) -> None:
+        with self.assertRaises(ValueError):
+            worker_ui.validate_thumbnail_url("https://cbu01.alicdn.com/img/../secret.jpg")
+
+    def test_thumbnail_fetch_rejects_malformed_content_length(self) -> None:
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.geturl.return_value = "https://cbu01.alicdn.com/img/ibank/product.jpg"
+        response.headers.get_content_type.return_value = "image/jpeg"
+        response.headers.get.return_value = "not-a-number"
+        opener = MagicMock()
+        opener.open.return_value = response
+
+        with patch("worker_ui.urllib.request.build_opener", return_value=opener):
+            with self.assertRaisesRegex(ValueError, "invalid Content-Length"):
+                worker_ui.fetch_thumbnail(response.geturl.return_value)
+
+    def test_start_upload_allows_completed_state_for_remaining_products(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "completed"
+        controller._keyword = "sneakers"
+        controller._upload_url = "https://cn2bd.com/owner"
+        controller._fetch_number = 2
+        controller._upload_outcomes = {"1": "created"}
+        controller._fetched_rows = {
+            code: (
+                {"code": int(code)},
+                {
+                    "SKU": f"PRD-{code}",
+                    "Product Name": f"Product {code}",
+                    "Price": "BDT 100.00",
+                    "Category": "sneakers",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+            for code in ("1", "2")
+        }
+        process = MagicMock()
+        process.pid = 2222
+        process.stdout = []
+        process.wait.return_value = 0
+
+        with patch("worker_ui.subprocess.Popen", return_value=process):
+            pid = controller.start_upload(["2"], 2)
+
+        self.assertEqual(pid, 2222)
+        self.assertEqual(controller.status()["upload_outcomes"]["2"], "pending")
+
+    def test_start_upload_does_not_persist_sku_settings_on_popen_failure(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "fetched"
+        controller._keyword = "sneakers"
+        controller._upload_url = "https://cn2bd.com/owner"
+        controller._fetch_number = 1
+        controller._fetched_rows = {
+            "1": (
+                {"code": 1},
+                {
+                    "SKU": "PRD-1",
+                    "Product Name": "Runner",
+                    "Price": "BDT 100.00",
+                    "Category": "Shoes",
+                    "Brand": "Nike",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+        }
+        settings = worker_ui.sku_matrix.default_settings()
+        settings["categories"] = [{"name": "Shoes", "id": 1}]
+        settings["brands"] = [{"name": "Nike", "id": 2}]
+
+        with (
+            patch("worker_ui.sku_matrix.save_settings") as save_settings,
+            patch("worker_ui.subprocess.Popen", side_effect=OSError("boom")),
+        ):
+            with self.assertRaisesRegex(ValueError, "Could not start worker"):
+                controller.start_upload(["1"], 1, sku_settings=settings)
+
+        save_settings.assert_not_called()
+
+    def test_start_upload_rejects_sku_generation_error_rows(self) -> None:
+        controller = worker_ui.WorkerController()
+        controller._state = "fetched"
+        controller._keyword = "sneakers"
+        controller._upload_url = "https://cn2bd.com/owner"
+        controller._fetch_number = 1
+        controller._fetched_rows = {
+            "1": (
+                {"code": 1},
+                {
+                    "SKU": "PRD-1",
+                    "Product Name": "Runner",
+                    "Price": "BDT 100.00",
+                    "Category": "Shoes",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+        }
+        bad_row = {
+            "SKU": "PRD-1",
+            "SKU Generation Error": "Missing brand",
+        }
+        with (
+            patch(
+                "worker_ui.sku_matrix.apply_sku_matrix",
+                return_value=([bad_row], worker_ui.sku_matrix.default_settings()),
+            ),
+            patch("worker_ui.subprocess.Popen") as popen,
+        ):
+            with self.assertRaisesRegex(ValueError, "SKU generation failed"):
+                controller.start_upload(
+                    ["1"], 1, sku_settings=worker_ui.sku_matrix.default_settings()
+                )
+
+        popen.assert_not_called()
+        self.assertEqual(controller.status()["state"], "fetched")
+
+
+class WorkerHttpHandlerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.controller = worker_ui.WorkerController()
+        self.token = "test-secret-token"
+        self.server = worker_ui.ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            worker_ui.make_handler(self.controller, self.token),
+        )
+        self.port = self.server.server_port
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._stop_server)
+
+    def _stop_server(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            response = conn.getresponse()
+            data = response.read()
+            resp_headers = {k.lower(): v for k, v in response.getheaders()}
+            return response.status, resp_headers, data
+        finally:
+            conn.close()
+
+    def test_rejects_invalid_host_on_get_and_post(self) -> None:
+        status_get, headers_get, _ = self._request(
+            "GET", "/api/status", headers={"Host": "evil.example:80"}
+        )
+        status_post, _, _ = self._request(
+            "POST",
+            "/api/stop",
+            body=b"",
+            headers={"Host": "evil.example:80", "X-Worker-Token": self.token},
+        )
+        self.assertEqual(status_get, 403)
+        self.assertEqual(headers_get.get("x-content-type-options"), "nosniff")
+        self.assertEqual(headers_get.get("referrer-policy"), "no-referrer")
+        self.assertEqual(status_post, 403)
+
+    def test_rejects_cross_origin_and_missing_token_on_post(self) -> None:
+        host = f"127.0.0.1:{self.port}"
+        status_origin, _, _ = self._request(
+            "POST",
+            "/api/stop",
+            body=b"{}",
+            headers={
+                "Host": host,
+                "Origin": "https://attacker.example",
+                "X-Worker-Token": self.token,
+            },
+        )
+        status_fetch_site, _, _ = self._request(
+            "POST",
+            "/api/stop",
+            body=b"{}",
+            headers={
+                "Host": host,
+                "Sec-Fetch-Site": "cross-site",
+                "X-Worker-Token": self.token,
+            },
+        )
+        status_token, _, _ = self._request(
+            "POST",
+            "/api/stop",
+            body=b"{}",
+            headers={"Host": host},
+        )
+        self.assertEqual(status_origin, 403)
+        self.assertEqual(status_fetch_site, 403)
+        self.assertEqual(status_token, 403)
+
+    def test_root_sets_security_headers_and_image_rejects_traversal(self) -> None:
+        host = f"127.0.0.1:{self.port}"
+        status_root, headers_root, body = self._request("GET", "/", headers={"Host": host})
+        self.assertEqual(status_root, 200)
+        self.assertEqual(headers_root.get("x-content-type-options"), "nosniff")
+        self.assertEqual(headers_root.get("referrer-policy"), "no-referrer")
+        self.assertIn(b"SKU matrix generation", body)
+
+        status_img, _, _ = self._request(
+            "GET",
+            "/api/image?url=https%3A%2F%2Fcbu01.alicdn.com%2Fimg%2F..%2Fsecret.jpg",
+            headers={"Host": host},
+        )
+        self.assertEqual(status_img, 400)
+
+    def test_empty_body_allowed_for_stop_and_reset(self) -> None:
+        host = f"127.0.0.1:{self.port}"
+        headers = {"Host": host, "X-Worker-Token": self.token}
+        status_stop, _, _ = self._request("POST", "/api/stop", body=b"", headers=headers)
+        status_reset, _, _ = self._request("POST", "/api/reset", body=b"", headers=headers)
+        self.assertEqual(status_stop, 200)
+        self.assertEqual(status_reset, 200)
 
 
 if __name__ == "__main__":

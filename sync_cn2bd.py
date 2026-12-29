@@ -12,6 +12,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,6 +26,7 @@ import scraper
 
 OWNER_URL = "https://cn2bd.com/owner"
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
+MAX_ERROR_LOG_BYTES = 5 * 1024 * 1024
 SEARCH_RESULT_WAIT_SECONDS = 20
 REPEATER_WAIT_SECONDS = 30
 ERROR_LOG_PATH = Path(__file__).resolve().with_name("worker_errors.log")
@@ -37,6 +39,9 @@ class SyncError(Exception):
 
 
 def _request_cancel(_signal_number: int, _frame: Any) -> None:
+    if _CANCEL_REQUESTED.is_set():
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        raise KeyboardInterrupt("Forced abort on second interrupt.")
     _CANCEL_REQUESTED.set()
 
 
@@ -44,11 +49,35 @@ def append_error_log(context: str, details: list[str]) -> Path:
     timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
     lines = [f"[{timestamp}] {context}"]
     lines.extend(line.rstrip("\r\n") for line in details if line.strip())
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
     with _ERROR_LOG_LOCK:
-        with ERROR_LOG_PATH.open("a", encoding="utf-8") as log_file:
-            log_file.write("\n".join(lines) + "\n")
-            log_file.flush()
-            os.fsync(log_file.fileno())
+        try:
+            if (
+                ERROR_LOG_PATH.exists()
+                and ERROR_LOG_PATH.stat().st_size >= MAX_ERROR_LOG_BYTES
+            ):
+                backup_path = ERROR_LOG_PATH.with_name(f"{ERROR_LOG_PATH.name}.1")
+                os.replace(ERROR_LOG_PATH, backup_path)
+                try:
+                    os.chmod(backup_path, 0o600)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        fd = os.open(
+            ERROR_LOG_PATH,
+            os.O_APPEND | os.O_CREAT | os.O_WRONLY,
+            0o600,
+        )
+        try:
+            os.write(fd, payload)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(ERROR_LOG_PATH, 0o600)
+        except OSError:
+            pass
     return ERROR_LOG_PATH
 
 
@@ -252,28 +281,60 @@ def _safe_image_host(hostname: str) -> None:
         raise SyncError(f"Refusing to fetch a non-public image host: {hostname}")
 
 
-def download_image(
-    url: str, folder: Path, timeout: float, image_number: int = 1
-) -> Path:
+def _validate_image_url(url: str, *, redirect: bool = False) -> urllib.parse.ParseResult:
     parsed = urllib.parse.urlparse(url)
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise SyncError(
+            "Image download redirected to an invalid URL port."
+            if redirect
+            else "Product image URL has an invalid port."
+        ) from error
     if (
         parsed.scheme != "https"
         or not parsed.hostname
         or parsed.username
         or parsed.password
-        or parsed.port not in (None, 443)
+        or port not in (None, 443)
     ):
-        raise SyncError("Product image URLs must use HTTPS.")
+        raise SyncError(
+            "Image download redirected to a disallowed URL."
+            if redirect
+            else "Product image URLs must use HTTPS."
+        )
     _safe_image_host(parsed.hostname)
+    return parsed
+
+
+def _has_valid_image_signature(data: bytes, content_type: str) -> bool:
+    if content_type == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if content_type == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if content_type == "image/gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if content_type == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if content_type == "image/avif":
+        return (
+            len(data) >= 12
+            and data[4:8] == b"ftyp"
+            and data[8:12] in {b"avif", b"avis", b"mif1", b"msf1"}
+        )
+    return False
+
+
+def download_image(
+    url: str, folder: Path, timeout: float, image_number: int = 1
+) -> Path:
+    _validate_image_url(url, redirect=False)
 
     class PublicRedirectHandler(urllib.request.HTTPRedirectHandler):
         def redirect_request(
             self, request, file_pointer, code, message, headers, new_url
         ):
-            target = urllib.parse.urlparse(new_url)
-            if target.scheme != "https" or not target.hostname:
-                raise SyncError("Image download redirected to a non-HTTPS URL.")
-            _safe_image_host(target.hostname)
+            _validate_image_url(new_url, redirect=True)
             return super().redirect_request(
                 request, file_pointer, code, message, headers, new_url
             )
@@ -284,9 +345,7 @@ def download_image(
     try:
         opener = urllib.request.build_opener(PublicRedirectHandler())
         with opener.open(request, timeout=timeout) as response:
-            final_url = urllib.parse.urlparse(response.geturl())
-            if final_url.scheme != "https" or not final_url.hostname:
-                raise SyncError("Image download redirected to a non-HTTPS URL.")
+            _validate_image_url(response.geturl(), redirect=True)
             content_type = response.headers.get_content_type()
             if content_type not in {
                 "image/avif",
@@ -301,6 +360,10 @@ def download_image(
         raise SyncError(f"Could not download product image: {error.reason}") from error
     if len(data) > MAX_IMAGE_BYTES:
         raise SyncError("Product image exceeds the 15 MiB upload limit.")
+    if not _has_valid_image_signature(data, content_type):
+        raise SyncError(
+            f"Product image payload does not match declared type: {content_type}"
+        )
     suffix = mimetypes.guess_extension(content_type) or ".img"
     image_path = folder / f"product-image-{image_number}{suffix}"
     image_path.write_bytes(data)
@@ -402,6 +465,7 @@ def _set_field_id(
     required: bool = False,
     WebDriverWait: Any | None = None,
     TimeoutException: Any | None = None,
+    html_value: bool = False,
 ) -> bool:
     if not value:
         return False
@@ -461,6 +525,77 @@ def _set_field_id(
         _select_text(control, value, field_id, By, Select)
         return True
     if control.get_attribute("contenteditable") == "true":
+        if html_value:
+            insert_mode = driver.execute_script(
+                """
+                const element = arguments[0];
+                const content = arguments[1];
+                const emitInput = (target) => {
+                    target.dispatchEvent(new InputEvent("input", {
+                        bubbles: true,
+                        inputType: "insertFromPaste"
+                    }));
+                    target.dispatchEvent(new Event("change", { bubbles: true }));
+                };
+                const candidates = [];
+                for (let node = element; node; node = node.parentElement) {
+                    try {
+                        const data = window.Alpine?.$data(node);
+                        if (data) {
+                            candidates.push(
+                                data.editor,
+                                data.editorInstance,
+                                data.tiptap,
+                                data.quill,
+                                ...Object.values(data)
+                            );
+                        }
+                    } catch {
+                        // Alpine may not expose component data for every ancestor.
+                    }
+                }
+                const tiptap = candidates.find(
+                    (candidate) => candidate?.commands?.setContent
+                );
+                if (tiptap) {
+                    tiptap.commands.setContent(content, true);
+                    emitInput(tiptap.view?.dom || element);
+                    return "tiptap";
+                }
+                const quill = candidates.find(
+                    (candidate) => candidate?.clipboard?.dangerouslyPasteHTML
+                );
+                if (quill) {
+                    quill.clipboard.dangerouslyPasteHTML(content);
+                    emitInput(quill.root || element);
+                    return "quill";
+                }
+                const tinyMce = window.tinymce?.get(element.id);
+                if (tinyMce?.setContent) {
+                    tinyMce.setContent(content);
+                    emitInput(tinyMce.getBody());
+                    return "tinymce";
+                }
+                element.focus();
+                const selection = window.getSelection();
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                selection.removeAllRanges();
+                selection.addRange(range);
+                if (document.execCommand("insertHTML", false, content)) {
+                    emitInput(element);
+                    return "execCommand";
+                }
+                return false;
+                """,
+                control,
+                value,
+            )
+            if insert_mode is False:
+                raise SyncError(
+                    f"CN2BD field {field_id!r} does not expose a supported rich-text editor API."
+                )
+            return True
         from selenium.webdriver.common.keys import Keys
 
         control.send_keys(Keys.CONTROL, "a")
@@ -468,6 +603,36 @@ def _set_field_id(
         control.clear()
     control.send_keys(value)
     return True
+
+
+def _set_description_field(
+    driver: Any,
+    value: str,
+    By: Any,
+    Select: Any,
+    WebDriverWait: Any,
+    TimeoutException: Any,
+    *,
+    required: bool,
+) -> None:
+    is_html = bool(re.search(r"<[a-z][^>]*>", value, flags=re.IGNORECASE))
+    if is_html:
+        value = scraper.sanitize_description_html(value)
+    _set_field_id(
+        driver,
+        "form.description",
+        value,
+        By,
+        Select,
+        required=required,
+        WebDriverWait=WebDriverWait,
+        TimeoutException=TimeoutException,
+        html_value=is_html,
+    )
+    if value:
+        _verify_description_field(
+            driver, value, By, WebDriverWait, TimeoutException
+        )
 
 
 def _visible_field_control(targets: list[Any], By: Any) -> Any | None:
@@ -621,11 +786,12 @@ def product_form_values(row: dict[str, str]) -> dict[str, str]:
     else:
         badge_text = str(badges)
 
+    description_html = row.get("Description HTML", "").strip()
     description = row.get("Description", "").strip()
-    if re.search(r"<[a-z][^>]*>", description, flags=re.IGNORECASE):
-        description, _ = scraper.parse_description_markup(description)
-    if not description and row.get("Description HTML", "").strip():
-        description, _ = scraper.parse_description_markup(row["Description HTML"])
+    if description_html:
+        description = scraper.sanitize_description_html(description_html)
+    elif re.search(r"<[a-z][^>]*>", description, flags=re.IGNORECASE):
+        description = scraper.sanitize_description_html(description)
 
     return {
         "form.name": row["Product Name"],
@@ -673,23 +839,157 @@ def _normalized_description(value: Any) -> str:
     return " ".join(str(value or "").split())
 
 
+def _description_signature(
+    markup: str,
+    *,
+    sanitize: bool = True,
+) -> tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    inspected = scraper.sanitize_description_html(markup) if sanitize else markup
+    text, images = scraper.parse_description_markup(inspected)
+    links = re.findall(
+        r"<a\b[^>]*\bhref=\"([^\"]*)\"",
+        inspected,
+        flags=re.IGNORECASE,
+    )
+    meaningful_tags = (
+        "blockquote", "caption", "h1", "h2", "h3", "h4", "hr", "li",
+        "ol", "table", "tbody", "td", "th", "thead", "tr", "ul",
+    )
+    structure = []
+    for tag in meaningful_tags:
+        count = len(
+            re.findall(rf"<{tag}(?:\s|/?>)", inspected, flags=re.IGNORECASE)
+        )
+        structure.append(f"{tag}:{count}")
+    return (
+        _normalized_description(text),
+        tuple(images),
+        tuple(links),
+        tuple(structure),
+    )
+
+
 def _verify_description_field(
     driver: Any,
     description: str,
     By: Any,
+    WebDriverWait: Any | None = None,
+    TimeoutException: Any | None = None,
 ) -> None:
-    targets = driver.find_elements(By.ID, "form.description")
-    control = _visible_field_control(targets, By)
-    if control is None:
-        raise SyncError("CN2BD description field is not visible after filling.")
-    actual = driver.execute_script(
-        "return arguments[0].value ?? arguments[0].innerText ?? "
-        "arguments[0].textContent ?? '';",
-        control,
+    is_html = bool(
+        re.search(r"<[a-z][^>]*>", description, flags=re.IGNORECASE)
     )
-    if _normalized_description(actual) != _normalized_description(description):
+    expected_signature = _description_signature(description) if is_html else None
+    last_observation: tuple[Any, Any] | None = None
+
+    def observe(browser: Any) -> bool:
+        nonlocal last_observation
+        targets = browser.find_elements(By.ID, "form.description")
+        control = _visible_field_control(targets, By)
+        if control is None:
+            last_observation = (None, None)
+            return False
+        actual = browser.execute_script(
+            """
+            const element = arguments[0];
+            const candidates = [];
+            for (let node = element; node; node = node.parentElement) {
+                try {
+                    const data = window.Alpine?.$data(node);
+                    if (data) {
+                        candidates.push(
+                            data.editor,
+                            data.editorInstance,
+                            data.tiptap,
+                            data.quill,
+                            ...Object.values(data)
+                        );
+                    }
+                } catch {
+                    // Ancestors without Alpine data are expected.
+                }
+            }
+            const tiptap = candidates.find((candidate) => candidate?.getHTML);
+            if (tiptap) return tiptap.getHTML();
+            const quill = candidates.find(
+                (candidate) => candidate?.root?.innerHTML !== undefined
+            );
+            if (quill) return quill.root.innerHTML;
+            const ckEditor = candidates.find((candidate) => candidate?.getData);
+            if (ckEditor) return ckEditor.getData();
+            const tinyMce = window.tinymce?.get(element.id);
+            if (tinyMce?.getContent) return tinyMce.getContent();
+            return element.value ?? element.innerHTML ?? element.innerText ??
+                element.textContent ?? "";
+            """,
+            control,
+        )
+        last_observation = (control, actual)
+        if is_html:
+            return _description_signature(
+                str(actual or ""), sanitize=False
+            ) == expected_signature
+        return _normalized_description(actual) == _normalized_description(description)
+
+    if observe(driver):
+        return
+    if WebDriverWait is not None and TimeoutException is not None:
+        try:
+            WebDriverWait(driver, 8).until(observe)
+            return
+        except TimeoutException:
+            pass
+
+    if last_observation is None:
+        observe(driver)
+    if last_observation == (None, None):
+        raise SyncError("CN2BD description field is not visible after filling.")
+
+    actual = last_observation[1]
+    if is_html:
+        actual_signature = _description_signature(
+            str(actual or ""), sanitize=False
+        )
+        if expected_signature is None:
+            raise SyncError("Could not inspect the source rich description.")
+        (
+            expected_text,
+            expected_images,
+            expected_links,
+            expected_structure,
+        ) = expected_signature
+        (
+            actual_text,
+            actual_images,
+            actual_links,
+            actual_structure,
+        ) = actual_signature
+        structure_changes = [
+            f"{expected.split(':', 1)[0]} "
+            f"{expected.split(':', 1)[1]}/{actual.split(':', 1)[1]}"
+            for expected, actual in zip(expected_structure, actual_structure)
+            if expected != actual
+        ]
+        detail = (
+            f"text characters {len(actual_text)}/{len(expected_text)}, "
+            f"images {len(actual_images)}/{len(expected_images)}, "
+            f"image URLs match {actual_images == expected_images}, "
+            f"links {len(actual_links)}/{len(expected_links)}"
+            + (
+                f", rich structure {', '.join(structure_changes)}"
+                if structure_changes
+                else ""
+            )
+        )
+    else:
+        detail = (
+            f"text characters {len(_normalized_description(actual))}/"
+            f"{len(_normalized_description(description))}"
+        )
+    if detail:
         raise SyncError(
-            "CN2BD description does not match the complete SkyBuy description."
+            "CN2BD description does not match the complete SkyBuy description "
+            f"({detail})."
         )
 
 
@@ -846,6 +1146,10 @@ def _find_table_search(driver: Any, By: Any) -> Any:
         ".fi-ta input[type='search']",
         ".fi-ta input[placeholder*='Search']",
         ".fi-ta input[aria-label*='Search']",
+        "main input[wire\\:model*='search']",
+        "main input[x-model*='search']",
+        "[role='search'] input",
+        "input[type='search']",
     )
     for selector in selectors:
         matches = driver.find_elements(By.CSS_SELECTOR, selector)
@@ -1001,22 +1305,64 @@ def _search_index(
     TimeoutException: Any,
     expected_parent: str | None | object = _NO_PARENT_CHECK,
 ) -> bool:
-    driver.get(url)
-    initial_tables = driver.find_elements(By.CSS_SELECTOR, "table")
-    initial_table_text = initial_tables[0].text if initial_tables else ""
-    search = _fill_table_search(
-        driver,
-        search_term,
-        By,
-        StaleElementReferenceException,
-        WebDriverWait,
+    refresh_errors: tuple[type[BaseException], ...] = (
         TimeoutException,
+        StaleElementReferenceException,
+        RuntimeError,
+        OSError,
     )
+    try:
+        from selenium.common.exceptions import WebDriverException as _WDE
+
+        refresh_errors = refresh_errors + (_WDE,)
+    except ImportError:
+        pass
+
+    search_error: SyncError | None = None
+    for attempt in range(3):
+        if attempt:
+            try:
+                driver.refresh()
+            except refresh_errors:
+                driver.get(url)
+            time.sleep(1)
+        else:
+            driver.get(url)
+        if "/login" in (getattr(driver, "current_url", "") or ""):
+            raise SyncError(
+                "CN2BD session expired (redirected to the login page)."
+            )
+        initial_tables = driver.find_elements(By.CSS_SELECTOR, "table")
+        initial_table_text = initial_tables[0].text if initial_tables else ""
+        try:
+            search = _fill_table_search(
+                driver,
+                search_term,
+                By,
+                StaleElementReferenceException,
+                WebDriverWait,
+                TimeoutException,
+            )
+            search_error = None
+            break
+        except SyncError as error:
+            if "/login" in (getattr(driver, "current_url", "") or ""):
+                raise SyncError(
+                    "CN2BD session expired (redirected to the login page)."
+                ) from error
+            search_error = error
+    else:
+        raise SyncError(
+            f"CN2BD table search remained unavailable after 3 reload attempts "
+            f"at {url}: {search_error}"
+        ) from search_error
     from selenium.webdriver.common.keys import Keys
 
     search.send_keys(Keys.ENTER)
 
     def completed_search(browser: Any) -> str | None:
+        if "/login" in (getattr(browser, "current_url", "") or ""):
+            return "session_expired"
         try:
             if _is_no_match_message(browser.find_element(By.TAG_NAME, "body").text):
                 return "empty"
@@ -1067,6 +1413,10 @@ def _search_index(
             completed_search
         )
     except TimeoutException as error:
+        if "/login" in (getattr(driver, "current_url", "") or ""):
+            raise SyncError(
+                "CN2BD session expired (redirected to the login page)."
+            ) from error
         try:
             current_value = _find_table_search(driver, By).get_attribute("value").strip()
         except SyncError:
@@ -1111,17 +1461,19 @@ def _search_index(
                 f"CN2BD category {search_term!r} exists, but not under the "
                 f"expected parent {expected_parent or '(root)'!r}."
             ) from error
-        print(
-            f"CN2BD returned no verifiable exact match for {search_term!r}; "
-            "treating it as missing."
+        raise SyncError(
+            f"CN2BD search timed out without a verifiable match or empty state "
+            f"for {search_term!r}; refusing to assume it is missing."
+        ) from error
+    if result == "session_expired":
+        raise SyncError(
+            "CN2BD session expired (redirected to the login page)."
         )
-        return False
     if result == "unverified":
-        print(
-            f"CN2BD search results did not contain an exact match for "
-            f"{search_term!r}; treating it as missing."
+        raise SyncError(
+            f"CN2BD search results for {search_term!r} were unverified (no exact "
+            "match and no empty state); refusing to assume it is missing."
         )
-        return False
     if result == "ambiguous":
         raise SyncError(f"Multiple exact records found for {search_term!r}.")
     if result == "parent_mismatch":
@@ -1173,25 +1525,30 @@ def _submit_form(
     TimeoutException: Any,
     StaleElementReferenceException: Any,
 ) -> None:
-    buttons = driver.find_elements(By.TAG_NAME, "button")
-    submit = next(
-        (
-            button
-            for button in buttons
-            if button.is_displayed()
-            and (_text(button.text).startswith("create") or _text(button.text) == "save")
-        ),
-        None,
-    )
+    def find_submit() -> Any:
+        for button in driver.find_elements(By.TAG_NAME, "button"):
+            try:
+                if button.is_displayed() and (
+                    _text(button.text).startswith("create")
+                    or _text(button.text) == "save"
+                ):
+                    return button
+            except StaleElementReferenceException:
+                continue
+        return None
+
+    submit = find_submit()
     if submit is None:
         raise SyncError("Could not find a visible Create or Save button.")
-    old_url = driver.current_url
-    old_notifications = [
-        item.text
-        for item in driver.find_elements(
-            By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
-        )
-    ]
+    old_url = driver.current_url or ""
+    old_notifications: list[str] = []
+    for item in driver.find_elements(
+        By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
+    ):
+        try:
+            old_notifications.append(item.text)
+        except StaleElementReferenceException:
+            continue
     try:
         submit.click()
     except StaleElementReferenceException:
@@ -1216,17 +1573,17 @@ def _submit_form(
             lambda browser: browser.current_url != old_url
             or has_new_notification(browser)
         )
-        if driver.current_url == old_url:
-            try:
-                notifications = [
-                    _text(item.text)
-                    for item in driver.find_elements(
-                        By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
-                    )
-                    if item.is_displayed()
-                ]
-            except StaleElementReferenceException:
-                notifications = []
+        current_url = driver.current_url or ""
+        if current_url == old_url:
+            notifications: list[str] = []
+            for item in driver.find_elements(
+                By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
+            ):
+                try:
+                    if item.is_displayed():
+                        notifications.append(_text(item.text))
+                except StaleElementReferenceException:
+                    continue
             if not any(
                 keyword in notification
                 for notification in notifications
@@ -1235,19 +1592,21 @@ def _submit_form(
                 raise SyncError(
                     "CN2BD showed a notification but did not confirm a successful save."
                 )
-        elif "/login" in driver.current_url:
+        elif "/login" in current_url:
             raise SyncError("CN2BD returned to the login page instead of saving the form.")
-    except TimeoutException as error:
-        try:
-            alerts = [
-                item.text
-                for item in driver.find_elements(
-                    By.CSS_SELECTOR, "[role='alert'], .fi-fo-field-wrp-error-message"
-                )
-                if item.is_displayed() and item.text.strip()
-            ]
-        except StaleElementReferenceException:
-            alerts = []
+    except (TimeoutException, StaleElementReferenceException) as error:
+        current_url = getattr(driver, "current_url", "") or ""
+        if "/create" in old_url and "/edit" in current_url:
+            return
+        alerts: list[str] = []
+        for item in driver.find_elements(
+            By.CSS_SELECTOR, "[role='alert'], .fi-fo-field-wrp-error-message"
+        ):
+            try:
+                if item.is_displayed() and item.text.strip():
+                    alerts.append(item.text)
+            except StaleElementReferenceException:
+                continue
         detail = "; ".join(alerts) or "The form did not confirm submission."
         raise SyncError(f"CN2BD did not confirm the save: {detail}") from error
 
@@ -1257,7 +1616,13 @@ def _create_category(
 ) -> None:
     _, By, _, _, TimeoutException, _, WebDriverWait = parts
     driver.get(f"{OWNER_URL}/categories/create")
-    if not _set_field(driver, ("Category Name",), name, By, required=True):
+    if not _set_field(
+        driver,
+        ("Category Name", "Name"),
+        name,
+        By,
+        required=True,
+    ):
         raise SyncError("Could not fill the Category Name field.")
     _set_field(
         driver,
@@ -1746,6 +2111,8 @@ def _upload_product_images(
     if len(files) < len(paths):
         raise SyncError("CN2BD did not expose all product image upload inputs.")
     for index, path in enumerate(paths):
+        if _CANCEL_REQUESTED.is_set():
+            raise SyncError("Upload cancelled while uploading product images.")
         for attempt in range(2):
             current_files = _repeater_container(
                 driver, container_id, By
@@ -1768,6 +2135,18 @@ def _upload_product_images(
                     f"Could not upload product image {index + 1} for "
                     f"SKU {row['SKU']!r}: {type(error).__name__}: {error}"
                 ) from error
+        _wait_for_image_upload(
+            driver,
+            path.name,
+            By,
+            WebDriverWait,
+            TimeoutException,
+            StaleElementReferenceException,
+        )
+        print(
+            f"Uploaded product image {index + 1}/{len(paths)} "
+            f"for {row['SKU']}."
+        )
     container = _repeater_container(driver, container_id, By)
     primary_switches = container.find_elements(
         By.CSS_SELECTOR, "button[id^='form.images.'][id$='.is_primary']"
@@ -1787,6 +2166,76 @@ def _upload_product_images(
             WebDriverWait,
             TimeoutException,
         )
+
+
+def _wait_for_image_upload(
+    driver: Any,
+    filename: str,
+    By: Any,
+    WebDriverWait: Any,
+    TimeoutException: Any,
+    StaleElementReferenceException: Any,
+) -> None:
+    expected_filename = _text(filename)
+
+    def upload_completed(browser: Any) -> bool:
+        if _CANCEL_REQUESTED.is_set():
+            return True
+        try:
+            notifications = browser.find_elements(
+                By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
+            )
+            toast_complete = any(
+                expected_filename in _text(notification.text)
+                and "upload complete" in _text(notification.text)
+                for notification in notifications
+                if notification.is_displayed()
+            )
+            if toast_complete:
+                pending_items = browser.find_elements(
+                    By.CSS_SELECTOR,
+                    ".filepond--item[data-filepond-item-state='processing'], "
+                    ".filepond--item[data-filepond-item-state='processing-queued']",
+                )
+                if pending_items:
+                    return False
+                error_items = browser.find_elements(
+                    By.CSS_SELECTOR,
+                    ".filepond--item[data-filepond-item-state='processing-error']",
+                )
+                if error_items:
+                    raise SyncError(
+                        f"CN2BD failed to attach uploaded image {filename!r}."
+                    )
+                return True
+            complete_items = browser.find_elements(
+                By.CSS_SELECTOR,
+                ".filepond--item[data-filepond-item-state='processing-complete']",
+            )
+            if any(
+                expected_filename in _text(item.text) for item in complete_items
+            ):
+                return True
+            return False
+        except StaleElementReferenceException:
+            return False
+
+    try:
+        WebDriverWait(driver, 45).until(upload_completed)
+    except TimeoutException as error:
+        messages = [
+            _text(item.text)
+            for item in driver.find_elements(
+                By.CSS_SELECTOR, "[role='alert'], .fi-no-notification"
+            )
+            if item.is_displayed() and item.text.strip()
+        ]
+        detail = "; ".join(messages) or "No upload-complete notification appeared."
+        raise SyncError(
+            f"CN2BD did not confirm upload of {filename!r}: {detail}"
+        ) from error
+    if _CANCEL_REQUESTED.is_set():
+        raise SyncError("Upload cancelled while waiting for image upload.")
 
 
 def _create_product(
@@ -1809,38 +2258,49 @@ def _create_product(
     try:
         values = product_form_values(row)
         if not values["form.description"].strip():
-            if row.get("Description HTML", "").strip():
-                print(
-                    f"Warning: SkyBuy description for SKU {row['SKU']} contains "
-                    "no readable text; leaving only the CN2BD text description "
-                    "field blank."
-                )
-            else:
-                print(
-                    f"Warning: SkyBuy provided no description text for SKU "
-                    f"{row['SKU']}; leaving the CN2BD description field blank."
-                )
+            print(
+                f"Warning: SkyBuy provided no description content for SKU "
+                f"{row['SKU']}; leaving the CN2BD description field blank."
+            )
+        elif (
+            row.get("Description HTML", "").strip()
+            and not scraper.parse_description_markup(
+                row["Description HTML"]
+            )[0]
+        ):
+            print(
+                f"Info: SkyBuy description for SKU {row['SKU']} contains no "
+                "readable text; copying its rich HTML/images to CN2BD."
+            )
         driver.get(f"{OWNER_URL}/products/create")
         with tempfile.TemporaryDirectory(prefix="cn2bd-image-") as directory:
             for field_id, value in values.items():
                 step = f"filling field {field_id!r}"
-                _set_field_id(
-                    driver,
-                    field_id,
-                    value,
-                    By,
-                    parts[2],
-                    required=field_id in {
-                        "form.name",
-                        "form.sku",
-                        "form.base_price_bdt",
-                    }
-                    or (field_id == "form.description" and bool(value)),
-                    WebDriverWait=WebDriverWait,
-                    TimeoutException=TimeoutException,
-                )
-                if field_id == "form.description" and value:
-                    _verify_description_field(driver, value, By)
+                if field_id == "form.description":
+                    _set_description_field(
+                        driver,
+                        value,
+                        By,
+                        parts[2],
+                        WebDriverWait,
+                        TimeoutException,
+                        required=bool(value),
+                    )
+                else:
+                    _set_field_id(
+                        driver,
+                        field_id,
+                        value,
+                        By,
+                        parts[2],
+                        required=field_id in {
+                            "form.name",
+                            "form.sku",
+                            "form.base_price_bdt",
+                        },
+                        WebDriverWait=WebDriverWait,
+                        TimeoutException=TimeoutException,
+                    )
             step = "selecting the category"
             _select_id_option(
                 driver,
@@ -1899,8 +2359,25 @@ def _create_product(
 
 
 def _login_with_credentials(
-    driver: Any, username: str, password: str, By: Any
+    driver: Any,
+    username: str,
+    password: str,
+    By: Any,
+    WebDriverWait: Any | None = None,
+    TimeoutException: Any | None = None,
 ) -> None:
+    if WebDriverWait is not None and TimeoutException is not None:
+        try:
+            WebDriverWait(driver, 15).until(
+                lambda browser: bool(
+                    browser.find_elements(By.ID, "form.email")
+                    and browser.find_elements(By.ID, "form.password")
+                )
+            )
+        except TimeoutException as error:
+            raise SyncError(
+                "CN2BD login page did not expose its expected sign-in fields."
+            ) from error
     email_fields = driver.find_elements(By.ID, "form.email")
     password_fields = driver.find_elements(By.ID, "form.password")
     if not email_fields or not password_fields:
@@ -1968,6 +2445,7 @@ def run_sync(
     login_timeout: float = 300,
     username: str | None = None,
     password: str | None = None,
+    owner_url: str | None = None,
 ) -> None:
     if max_products is not None and max_products < 1:
         raise SyncError("The maximum product count must be positive.")
@@ -1991,10 +2469,10 @@ def run_sync(
     options = webdriver.ChromeOptions()
     options.add_argument("--start-maximized")
     driver = None
-    owner_url = OWNER_URL
+    active_owner_url = owner_base_url(owner_url) if owner_url else OWNER_URL
     try:
         driver = webdriver.Chrome(options=options)
-        login_url = f"{owner_url}/login"
+        login_url = f"{active_owner_url}/login"
         driver.get(login_url)
         if username and password:
             _login_with_credentials(
@@ -2002,7 +2480,11 @@ def run_sync(
                 username,
                 password,
                 By,
+                WebDriverWait,
+                parts[4],
             )
+            username = ""
+            password = ""
         try:
             WebDriverWait(driver, login_timeout).until(
                 lambda browser: "/login" not in browser.current_url
@@ -2040,14 +2522,14 @@ def run_sync(
                 category, created_for_product = _ensure_category_path(
                     driver,
                     path,
-                    owner_url,
+                    active_owner_url,
                     seen_categories,
                     parts,
                 )
                 created_categories += created_for_product
                 exists = _search_index(
                     driver,
-                    f"{owner_url}/products",
+                    f"{active_owner_url}/products",
                     sku,
                     By,
                     StaleElementReferenceException,
@@ -2088,8 +2570,13 @@ def run_sync(
                         f"Error: Could not persist failure details for {sku}: "
                         f"{log_error}"
                     )
+                if "session expired" in normalized_error:
+                    print(
+                        "Error: Stopping upload batch because the CN2BD session expired."
+                    )
+                    break
                 try:
-                    driver.get(owner_url)
+                    driver.get(active_owner_url)
                     if "/login" in driver.current_url:
                         raise SyncError(
                             "CN2BD returned to the login page while recovering."
@@ -2248,13 +2735,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    global OWNER_URL
     args = parse_args()
     _CANCEL_REQUESTED.clear()
     signal.signal(signal.SIGINT, _request_cancel)
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _request_cancel)
-    OWNER_URL = getattr(args, "owner_url", OWNER_URL)
+    owner_url = getattr(args, "owner_url", OWNER_URL)
     try:
         username, password = (
             read_login_credentials(sys.stdin)
@@ -2285,6 +2771,8 @@ def main() -> int:
                     "max_products": args.max_products,
                     "login_timeout": args.login_timeout,
                 }
+                if owner_url != OWNER_URL:
+                    sync_options["owner_url"] = owner_url
                 if username and password:
                     sync_options["username"] = username
                     sync_options["password"] = password

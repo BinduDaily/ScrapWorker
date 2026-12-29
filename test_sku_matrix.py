@@ -148,6 +148,84 @@ class SkuMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly three letters"):
             sku_matrix.validate_settings(settings)
 
+    def test_partial_row_error_does_not_burn_product_or_variant_ids(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["starts"]["variation"] = 999
+        rows = [
+            {
+                "SKU": "PRD-FAIL",
+                "Category": "Shoes",
+                "Brand": "Nike",
+                "Variants": '[{"Size":"S"},{"Size":"M"}]',
+            },
+            {
+                "SKU": "PRD-OK",
+                "Category": "Shoes",
+                "Brand": "Nike",
+                "Variants": '[{"Size":"S"}]',
+            },
+        ]
+
+        generated, updated = sku_matrix.apply_sku_matrix(rows, settings)
+
+        self.assertIn("more variants", generated[0]["SKU Generation Error"])
+        self.assertNotIn("prd-fail", updated["products"])
+        self.assertNotIn("prd-fail", updated["variants"])
+        self.assertEqual(generated[1]["SKU"], "SKY-001001001000")
+        self.assertEqual(updated["products"]["prd-ok"]["product_id"], 1)
+
+    def test_raising_variation_start_preserves_existing_product_variants(self) -> None:
+        settings = sku_matrix.default_settings()
+        row = {
+            "SKU": "PRD-1",
+            "Category": "Shoes",
+            "Brand": "",
+            "Variants": '[{"Size":"S"},{"Size":"M"}]',
+        }
+        first, saved = sku_matrix.apply_sku_matrix([row], settings)
+        saved["starts"]["variation"] = 999
+        retried, _ = sku_matrix.apply_sku_matrix([row], saved)
+
+        self.assertNotIn("SKU Generation Error", retried[0])
+        self.assertEqual(retried[0]["Variants"], first[0]["Variants"])
+
+    def test_validate_settings_casefolds_product_keys_and_rejects_collisions(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["products"] = {
+            "PRD-1": {
+                "category_id": 1,
+                "brand_id": 0,
+                "product_id": 1,
+                "category": "shoes",
+                "brand": "",
+            }
+        }
+        normalized = sku_matrix.validate_settings(settings)
+        self.assertIn("prd-1", normalized["products"])
+
+        settings["products"]["prd-1"] = {
+            "category_id": 1,
+            "brand_id": 0,
+            "product_id": 2,
+            "category": "shoes",
+            "brand": "",
+        }
+        with self.assertRaisesRegex(ValueError, "Duplicate saved product"):
+            sku_matrix.validate_settings(settings)
+
+    def test_validate_settings_rejects_duplicate_variation_ids(self) -> None:
+        settings = sku_matrix.default_settings()
+        settings["variants"] = {"prd-1": {"sku:a#1": 1, "sku:b#1": 1}}
+
+        with self.assertRaisesRegex(ValueError, "variation IDs must be unique"):
+            sku_matrix.validate_settings(settings)
+
+    def test_positive_id_rejects_float_and_reports_zero_range(self) -> None:
+        with self.assertRaisesRegex(ValueError, "0 to 999"):
+            sku_matrix._positive_id(1.5, "Brand ID", allow_zero=True)
+        with self.assertRaisesRegex(ValueError, "0 to 999"):
+            sku_matrix._positive_id(True, "Brand ID", allow_zero=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,159 +1,119 @@
-import os
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-from PySide6.QtWidgets import QApplication
+import tkinter as tk
 
 import worker_desktop
 import worker_ui
 
 
 class WorkerDesktopTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.application = QApplication.instance() or QApplication([])
-
     def setUp(self) -> None:
+        settings_patch = patch(
+            "worker_desktop.sku_matrix.load_settings",
+            return_value=worker_desktop.sku_matrix.default_settings(),
+        )
+        settings_patch.start()
+        self.addCleanup(settings_patch.stop)
         self.controller = worker_ui.WorkerController()
         self.controller._state = "results"
         self.controller._results = [
             {"code": 101, "title": "First", "price": 100, "moq": 2},
             {"code": 202, "title": "Second", "price": 200, "moq": 3},
         ]
-        self.window = worker_desktop.WorkerDesktopWindow(self.controller)
-        self.window.fetch_number.setValue(1)
-        self.window._populate_table(
-            self.window.results_table,
-            self.controller.results(),
-            fetched=False,
+        try:
+            self.window = worker_desktop.WorkerDesktopWindow(self.controller)
+        except tk.TclError as error:
+            self.skipTest(f"Tk desktop display is unavailable: {error}")
+        self.addCleanup(self._close_window)
+        self.window._refresh()
+
+    def _close_window(self) -> None:
+        if self.window.winfo_exists():
+            self.window._close()
+
+    def test_tkinter_shell_uses_bootstrap_theme_and_separate_pages(self) -> None:
+        self.assertEqual(self.window.style.theme.name, "flatly")
+        self.assertEqual(self.window.workspace_tabs.index("end"), 3)
+        self.assertEqual(set(self.window._page_frames), {"workflow", "settings", "activity"})
+        self.assertEqual(
+            set(self.window.nav_buttons),
+            {"workflow", "settings", "activity"},
         )
 
-    def tearDown(self) -> None:
-        self.window.close()
-
-    def test_native_window_displays_products_and_enforces_fetch_limit(self) -> None:
-        table = self.window.results_table
-        self.assertEqual(table.rowCount(), 2)
-
-        self.window._select_first(table, 2)
+    def test_selection_and_fetch_limits_enable_only_valid_fetch(self) -> None:
+        self.window.fetch_number.set(1)
+        self.window.create_number.set(1)
+        self.window._select_available("results")
         self.window._update_buttons()
-        self.assertEqual(
-            self.window._selected_codes(table),
-            ["101", "202"],
-        )
-        self.assertFalse(self.window.fetch_button.isEnabled())
 
-        self.window._select_first(table, 1)
+        self.assertEqual(self.window._selected_codes("results"), ["101"])
+        self.assertEqual(str(self.window.fetch_button.cget("state")), "normal")
+
+        self.window._selected["results"] = {"101", "202"}
         self.window._update_buttons()
-        self.assertEqual(self.window._selected_codes(table), ["101"])
-        self.assertTrue(self.window.fetch_button.isEnabled())
-        self.assertEqual(self.window.create_number.value(), 1)
 
-    def test_native_tables_use_checkboxes_and_can_clear_selection(self) -> None:
-        table = self.window.results_table
-        self.assertEqual(table.columnCount(), 5)
-        self.window._select_first(table, 1)
-        self.assertEqual(self.window._selected_codes(table), ["101"])
+        self.assertEqual(str(self.window.fetch_button.cget("state")), "disabled")
 
-        self.window._clear_table_selection(table)
+    def test_filter_does_not_discard_hidden_selection(self) -> None:
+        self.window._selected["results"] = {"101"}
+        self.window._filters["results"].set("Second")
+        self.window._render_table("results")
 
-        self.assertEqual(self.window._selected_codes(table), [])
+        self.assertEqual(self.window._selected_codes("results"), ["101"])
+        self.assertEqual(self.window._tables["results"].get_children(), ("202",))
 
-    def test_native_tabs_paginate_filter_and_preserve_selection(self) -> None:
-        products = [
-            {
-                "code": str(index),
-                "title": f"Product {index}",
-                "price": str(index * 10),
-                "moq": 2,
-            }
-            for index in range(31)
-        ]
-        self.window._populate_table(
-            self.window.results_table,
-            products,
-            fetched=False,
-        )
-
-        self.assertEqual(self.window.workspace_tabs.count(), 3)
-        self.assertEqual(
-            self.window._table_views["results"]["page_label"].text(),
-            "1–10 of 31",
-        )
-        self.assertTrue(self.window.results_table.isRowHidden(10))
-
-        self.window._change_page("results", 1)
-
-        self.assertEqual(
-            self.window._table_views["results"]["page_label"].text(),
-            "11–20 of 31",
-        )
-        self.assertFalse(self.window.results_table.isRowHidden(10))
-        self.window.results_table.item(10, 0).setCheckState(
-            worker_desktop.Qt.CheckState.Checked
-        )
-        self.window.workspace_tabs.setCurrentIndex(1)
-        self.window.workspace_tabs.setCurrentIndex(0)
-        self.assertEqual(
-            self.window._selected_codes(self.window.results_table),
-            ["10"],
-        )
-
-        self.window._table_views["results"]["filter"].setText("Product 22")
-
-        self.assertEqual(
-            self.window._table_views["results"]["page_label"].text(),
-            "1–1 of 1",
-        )
-        self.assertFalse(self.window.results_table.isRowHidden(22))
-        self.assertEqual(
-            self.window._selected_codes(self.window.results_table),
-            ["10"],
-        )
-
-    def test_native_progress_bar_displays_worker_progress(self) -> None:
+    def test_progress_and_summary_reflect_controller_values(self) -> None:
         self.controller._progress = {
             "phase": "upload",
             "current": 2,
             "total": 5,
             "message": "Checking CN2BD SKU: PRD-2",
         }
+        self.controller._upload_outcomes = {"101": "created", "202": "failed"}
 
         self.window._refresh()
 
-        self.assertEqual(self.window.progress_bar.maximum(), 5)
-        self.assertEqual(self.window.progress_bar.value(), 2)
-        self.assertEqual(
-            self.window.progress_label.text(),
-            "Checking CN2BD SKU: PRD-2",
+        self.assertEqual(float(self.window.progress_bar.cget("maximum")), 5.0)
+        self.assertEqual(float(self.window.progress_bar.cget("value")), 2.0)
+        self.assertEqual(self.window._progress_text.get(), "Checking CN2BD SKU: PRD-2")
+        self.assertEqual(self.window._uploaded_text.get(), "1")
+        self.assertEqual(self.window._failed_text.get(), "1")
+
+    def test_skybuy_search_runs_off_the_tk_event_thread(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        def delayed_search(_base_url: str, _keyword: str) -> list[dict[str, str]]:
+            entered.set()
+            release.wait(timeout=2)
+            return []
+
+        with patch.object(self.controller, "search", side_effect=delayed_search):
+            started = time.monotonic()
+            self.window._search()
+            elapsed = time.monotonic() - started
+            self.assertTrue(entered.wait(timeout=1))
+            self.assertLess(elapsed, 0.2)
+            self.assertTrue(self.window._searching)
+            release.set()
+
+            deadline = time.monotonic() + 1
+            while self.window._searching and time.monotonic() < deadline:
+                self.window._refresh()
+                time.sleep(0.01)
+
+        self.assertFalse(self.window._searching)
+
+    def test_sku_settings_collect_shop_start_and_matrix_values(self) -> None:
+        self.window.sku_shop_code.set("ABC")
+        self.window.sku_start_values["product"].set(19)
+        self.window._matrix_tables["categories"].insert(
+            "", "end", values=("Shoes", 1)
         )
-
-    def test_native_sidebar_navigates_workflow_settings_and_activity(self) -> None:
-        self.assertEqual(self.window.sidebar.count(), 3)
-        self.assertEqual(self.window.main_pages.currentIndex(), 0)
-
-        self.window.sidebar.setCurrentRow(1)
-        self.assertEqual(self.window.main_pages.currentIndex(), 1)
-
-        self.window.sidebar.setCurrentRow(2)
-        self.assertEqual(self.window.main_pages.currentIndex(), 2)
-        self.assertFalse(self.window.logs.isHidden())
-
-        self.window.sidebar.setCurrentRow(0)
-        self.assertEqual(self.window.main_pages.currentIndex(), 0)
-
-    def test_sku_settings_edit_shop_starts_and_category_brand_matrices(self) -> None:
-        self.window.sku_shop_code.setText("ABC")
-        self.window.sku_start_values["product"].setValue(19)
-        for table, name, number in (
-            (self.window.sku_category_table, "Shoes", 1),
-            (self.window.sku_brand_table, "Nike", 2),
-        ):
-            table.setRowCount(1)
-            table.setItem(0, 0, worker_desktop.QTableWidgetItem(name))
-            table.setItem(0, 1, worker_desktop.QTableWidgetItem(str(number)))
+        self.window._matrix_tables["brands"].insert("", "end", values=("Nike", 2))
 
         settings = self.window._collect_sku_settings()
 
@@ -174,115 +134,138 @@ class WorkerDesktopTests(unittest.TestCase):
         show_message.assert_called_once()
         self.assertIn("save a valid SKU matrix", show_message.call_args.args[0])
 
-    def test_terminal_upload_keeps_failed_queue_for_retry(self) -> None:
+    def test_start_upload_marks_selected_queue_status_pending(self) -> None:
+        self.controller._state = "fetched"
+        self.controller._fetch_number = 2
+        self.controller._fetched_rows = {
+            "101": (
+                {"code": 101, "title": "First"},
+                {
+                    "SKU": "PRD-101",
+                    "Category": "sneakers",
+                    "Images": "[]",
+                    "Specifications": "{}",
+                    "Variants": "[]",
+                },
+            )
+        }
+        self.window._upload_queue = {
+            "101": {"code": "101", "title": "First", "upload_status": "failed"}
+        }
+        self.window._selected["queue"] = {"101"}
+        with patch.object(self.controller, "start_upload", return_value=1234):
+            self.window._start_upload(["101"])
+
+        self.assertEqual(self.window._upload_queue["101"]["upload_status"], "pending")
+        self.assertEqual(self.window.password.get(), "")
+
+    def test_terminal_failure_keeps_queue_entry_available_for_retry(self) -> None:
         self.controller._state = "failed"
         self.controller._return_code = 1
-        self.controller._started_at = 123.0
         self.controller._upload_outcomes = {"101": "failed"}
-        self.controller._results = []
-        self.controller._fetched_rows = {}
         self.controller._progress = {
             "phase": "upload",
             "current": 1,
-            "total": 3,
+            "total": 1,
             "message": "Upload finished with errors.",
         }
         self.window._upload_queue = {
-            "101": {
-                "code": "101",
-                "title": "Old fetched product",
-                "price": "100",
-            }
+            "101": {"code": "101", "title": "Old fetched product"}
         }
-        self.window._render_upload_queue()
-        self.assertEqual(self.window.upload_queue_table.rowCount(), 1)
 
         self.window._refresh()
 
-        self.assertEqual(self.window.upload_queue_table.rowCount(), 1)
-        self.assertEqual(self.window.results_table.rowCount(), 0)
-        self.assertEqual(self.window.fetched_table.rowCount(), 0)
+        self.assertEqual(len(self.window._upload_queue), 1)
         self.assertEqual(
-            self.window._upload_queue["101"]["upload_status"],
-            "failed",
+            self.window._upload_queue["101"]["upload_status"], "failed"
         )
-        self.assertTrue(self.window.retry_button.isEnabled())
-        self.assertIn("remain queued for retry", self.window.message_label.text())
+        self.assertEqual(self.window._tables["queue"].get_children(), ("101",))
+        self.assertIn("remain queued for retry", self.window._message_text.get())
 
-    def test_reset_tables_clears_all_native_tables(self) -> None:
-        with patch(
-            "worker_desktop.QMessageBox.question",
-            return_value=worker_desktop.QMessageBox.StandardButton.Yes,
+    def test_queue_cannot_be_cleared_during_upload(self) -> None:
+        self.controller._state = "running"
+        self.window._upload_queue = {
+            "101": {"code": "101", "title": "Product"}
+        }
+
+        self.window._refresh()
+
+        self.assertEqual(str(self.window.clear_queue_button.cget("state")), "disabled")
+
+    def test_search_failure_message_is_not_misreported_as_upload_failure(self) -> None:
+        self.controller._state = "failed"
+        self.controller._progress = {
+            "phase": "search",
+            "current": 0,
+            "total": 0,
+            "message": "Search failed: source unavailable",
+        }
+
+        self.window._refresh()
+
+        self.assertEqual(
+            self.window._message_text.get(),
+            "Search failed: source unavailable",
+        )
+
+    def test_reset_clears_workflow_tables_and_preserves_logs(self) -> None:
+        with (
+            patch("worker_desktop.messagebox.askyesno", return_value=True),
+            patch.object(self.controller, "reset_tables") as reset,
         ):
             self.window._reset_tables()
 
-        self.assertEqual(self.window.results_table.rowCount(), 0)
-        self.assertEqual(self.window.fetched_table.rowCount(), 0)
-        self.assertEqual(self.window.upload_queue_table.rowCount(), 0)
-        self.assertEqual(self.controller.status()["state"], "idle")
+        reset.assert_called_once()
+        self.assertEqual(self.window._upload_queue, {})
 
-    def test_thumbnail_requests_are_limited_to_expected_https_hosts(self) -> None:
+    def test_thumbnail_requests_are_limited_to_expected_https_host(self) -> None:
         self.assertTrue(
             worker_desktop.WorkerDesktopWindow._is_allowed_image_url(
-                "https://cbu01.alicdn.com/product.jpg"
+                "https://cbu01.alicdn.com/img/product.jpg"
             )
         )
         self.assertFalse(
             worker_desktop.WorkerDesktopWindow._is_allowed_image_url(
-                "http://cbu01.alicdn.com/product.jpg"
+                "http://cbu01.alicdn.com/img/product.jpg"
             )
         )
         self.assertFalse(
             worker_desktop.WorkerDesktopWindow._is_allowed_image_url(
-                "https://example.com/product.jpg"
+                "https://example.com/img/product.jpg"
             )
         )
         self.assertFalse(
             worker_desktop.WorkerDesktopWindow._is_allowed_image_url(
-                "https://user@cbu01.alicdn.com/product.jpg"
-            )
-        )
-        self.assertFalse(
-            worker_desktop.WorkerDesktopWindow._is_allowed_image_url(
-                "https://cbu01.alicdn.com:8443/product.jpg"
+                "https://user@cbu01.alicdn.com/img/product.jpg"
             )
         )
 
-    def test_move_to_upload_queue_and_password_field_are_native(self) -> None:
-        self.controller._state = "fetched"
-        self.controller._fetch_number = 2
-        product = {"code": 101, "title": "First", "price": 100, "moq": 2}
-        row = {
-            "SKU": "PRD-101",
-            "Product Name": "First",
-            "Price": "100",
-            "Category": "sneakers",
-            "Images": "[]",
-            "Specifications": "{}",
-            "Variants": "[]",
-        }
-        self.controller._fetched_rows = {"101": (product, row)}
-        self.window.fetch_number.setValue(2)
-        previews = self.controller.fetched_previews()
-        self.window._populate_table(
-            self.window.fetched_table,
-            previews,
-            fetched=True,
-        )
-        self.window._select_first(self.window.fetched_table, 1)
-        self.window._add_selected_to_queue()
+    def test_search_recovers_from_unexpected_exception_and_preserves_queue(self) -> None:
+        self.window._upload_queue = {"101": {"code": "101", "title": "Queued"}}
+        self.window._selected["queue"] = {"101"}
+        with patch.object(
+            self.controller, "search", side_effect=RuntimeError("unexpected crash")
+        ):
+            self.window._search()
+            deadline = time.monotonic() + 1
+            while self.window._searching and time.monotonic() < deadline:
+                self.window._refresh()
+                time.sleep(0.01)
 
-        self.assertEqual(self.window.upload_queue_table.rowCount(), 1)
-        self.assertEqual(
-            self.window._selected_codes(self.window.upload_queue_table),
-            ["101"],
-        )
-        self.window._update_buttons()
-        self.assertTrue(self.window.upload_button.isEnabled())
-        self.assertEqual(
-            self.window.password.echoMode(),
-            self.window.password.EchoMode.Password,
-        )
+        self.assertFalse(self.window._searching)
+        self.assertEqual(set(self.window._upload_queue), {"101"})
+        self.assertEqual(self.window._selected["queue"], {"101"})
+        self.assertIn("unexpected crash", self.window._message_text.get())
+
+    def test_refresh_survives_callback_exception_and_reschedules_poll(self) -> None:
+        def boom() -> None:
+            raise RuntimeError("callback blew up")
+
+        self.window._ui_callbacks.put(boom)
+        self.window._refresh()
+
+        self.assertIsNotNone(self.window._poll_job)
+        self.assertIn("callback blew up", self.window._message_text.get())
 
 
 if __name__ == "__main__":

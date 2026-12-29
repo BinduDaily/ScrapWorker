@@ -1,11 +1,17 @@
 """Persistent, deterministic SKU generation for the desktop uploader."""
 
+from contextlib import contextmanager
 import json
 import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 
 
 DEFAULT_SETTINGS_PATH = (
@@ -26,13 +32,15 @@ def default_settings() -> dict[str, Any]:
 
 
 def _positive_id(value: Any, label: str, *, allow_zero: bool = False) -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{label} must be an integer from 1 to 999.")
+    minimum = 0 if allow_zero else 1
+    if isinstance(value, (bool, float)):
+        raise ValueError(f"{label} must be an integer from {minimum} to 999.")
     try:
         number = int(value)
     except (TypeError, ValueError) as error:
-        raise ValueError(f"{label} must be an integer from 1 to 999.") from error
-    minimum = 0 if allow_zero else 1
+        raise ValueError(
+            f"{label} must be an integer from {minimum} to 999."
+        ) from error
     if number < minimum or number > 999:
         raise ValueError(f"{label} must be from {minimum} to 999.")
     return number
@@ -100,7 +108,10 @@ def validate_settings(settings: dict[str, Any]) -> dict[str, Any]:
         if product_scope in seen_product_ids:
             raise ValueError("Saved product IDs must be unique within category and brand.")
         seen_product_ids.add(product_scope)
-        clean_products[str(key)] = {
+        product_key = str(key).strip().casefold()
+        if product_key in clean_products:
+            raise ValueError(f"Duplicate saved product SKU key: {product_key}.")
+        clean_products[product_key] = {
             "category_id": category_id,
             "brand_id": brand_id,
             "product_id": product_id,
@@ -131,12 +142,40 @@ def validate_settings(settings: dict[str, Any]) -> dict[str, Any]:
     for product_key, assignments in variants.items():
         if not isinstance(assignments, dict):
             raise ValueError("Saved variant assignments must be objects.")
-        clean_variants[str(product_key)] = {
-            str(key): _positive_id(value, "Variation ID")
-            for key, value in assignments.items()
-        }
+        normal_product_key = str(product_key).strip().casefold()
+        merged_assignments = clean_variants.setdefault(normal_product_key, {})
+        seen_var_ids = set(merged_assignments.values())
+        for key, value in assignments.items():
+            var_id = _positive_id(value, "Variation ID")
+            var_key = str(key)
+            if var_key in merged_assignments and merged_assignments[var_key] != var_id:
+                raise ValueError(
+                    f"Conflicting saved variation ID for {normal_product_key}: {var_key}."
+                )
+            if var_id in seen_var_ids and merged_assignments.get(var_key) != var_id:
+                raise ValueError(
+                    f"Saved variation IDs must be unique within each product ({normal_product_key})."
+                )
+            seen_var_ids.add(var_id)
+            merged_assignments[var_key] = var_id
     normalized["variants"] = clean_variants
     return normalized
+
+
+@contextmanager
+def _file_lock(target: Path, *, exclusive: bool) -> Iterator[None]:
+    if fcntl is None:
+        yield
+        return
+    lock_path = target.parent / f".{target.name}.lock"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        fcntl.flock(lock_file.fileno(), mode)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def load_settings(path: Path | None = None) -> dict[str, Any]:
@@ -144,7 +183,8 @@ def load_settings(path: Path | None = None) -> dict[str, Any]:
     if not source.exists():
         return default_settings()
     try:
-        data = json.loads(source.read_text(encoding="utf-8"))
+        with _file_lock(source, exclusive=False):
+            data = json.loads(source.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError(f"Could not read SKU settings from {source}: {error}") from error
     return validate_settings(data)
@@ -154,22 +194,23 @@ def save_settings(settings: dict[str, Any], path: Path | None = None) -> dict[st
     target = path or DEFAULT_SETTINGS_PATH
     normalized = validate_settings(settings)
     target.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{target.name}.", dir=target.parent
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            json.dump(normalized, file, ensure_ascii=False, indent=2)
-            file.write("\n")
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temporary_name, target)
-    except OSError:
+    with _file_lock(target, exclusive=True):
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{target.name}.", dir=target.parent
+        )
         try:
-            os.unlink(temporary_name)
-        except FileNotFoundError:
-            pass
-        raise
+            with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+                json.dump(normalized, file, ensure_ascii=False, indent=2)
+                file.write("\n")
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temporary_name, target)
+        except OSError:
+            try:
+                os.unlink(temporary_name)
+            except FileNotFoundError:
+                pass
+            raise
     return normalized
 
 
@@ -291,15 +332,34 @@ def apply_sku_matrix(
             brand = row.get("Brand", "").strip()
             variants = _variant_records(row)
             variation_start = state["starts"]["variation"]
-            if len(variants) > 1000 - variation_start:
+            product_key = source_sku.casefold()
+
+            staged_categories = [dict(entry) for entry in state["categories"]]
+            staged_brands = [dict(entry) for entry in state["brands"]]
+            staged_variants = dict(state["variants"].get(product_key, {}))
+            occurrences: dict[str, int] = {}
+            variant_identities: list[str] = []
+            for variant in variants:
+                identity = _variant_key(variant, 1)
+                occurrences[identity] = occurrences.get(identity, 0) + 1
+                variant_identities.append(f"{identity}#{occurrences[identity]}")
+
+            needed_new_variants = sum(
+                1 for identity in variant_identities if identity not in staged_variants
+            )
+            used_var_ids = set(staged_variants.values())
+            available_var_ids = sum(
+                1 for number in range(variation_start, 1000) if number not in used_var_ids
+            )
+            if needed_new_variants > available_var_ids:
                 raise ValueError(
                     "This product has more variants than the configured "
                     "3-digit variation range can represent."
                 )
 
-            product_key = source_sku.casefold()
             product_assignment = state["products"].get(product_key)
-            if product_assignment is None:
+            is_new_product = product_assignment is None
+            if is_new_product:
                 reserved_category_ids = {
                     item["category_id"] for item in state["products"].values()
                 }
@@ -309,7 +369,7 @@ def apply_sku_matrix(
                     if item["brand_id"]
                 }
                 category_id = _allocate_matrix_id(
-                    state["categories"],
+                    staged_categories,
                     category,
                     state["starts"]["category"],
                     "category",
@@ -317,7 +377,7 @@ def apply_sku_matrix(
                 )
                 brand_id = (
                     _allocate_matrix_id(
-                        state["brands"],
+                        staged_brands,
                         brand,
                         state["starts"]["brand"],
                         "brand",
@@ -351,7 +411,7 @@ def apply_sku_matrix(
                     "category": _normal_name(category),
                     "brand": _normal_name(brand),
                 }
-                state["products"][product_key] = product_assignment
+
             category_id = product_assignment["category_id"]
             brand_id = product_assignment["brand_id"]
             product_id = product_assignment["product_id"]
@@ -359,21 +419,21 @@ def apply_sku_matrix(
                 f"{state['shop_code']}-{category_id:03d}"
                 f"{brand_id:03d}{product_id:03d}"
             )
-            row["SKU"] = f"{prefix}000"
-
-            variant_assignments = state["variants"].setdefault(product_key, {})
-            occurrences: dict[str, int] = {}
-            for variant in variants:
-                identity = _variant_key(variant, 1)
-                occurrences[identity] = occurrences.get(identity, 0) + 1
-                identity = f"{identity}#{occurrences[identity]}"
+            for variant, identity in zip(variants, variant_identities):
                 variation_id = _allocate_assignment(
-                    variant_assignments,
+                    staged_variants,
                     identity,
                     variation_start,
                     "variation",
                 )
                 variant["sku"] = f"{prefix}{variation_id:03d}"
+
+            if is_new_product:
+                state["categories"] = staged_categories
+                state["brands"] = staged_brands
+                state["products"][product_key] = product_assignment
+            state["variants"][product_key] = staged_variants
+            row["SKU"] = f"{prefix}000"
             row["Variants"] = json.dumps(
                 variants, ensure_ascii=False, separators=(",", ":")
             )

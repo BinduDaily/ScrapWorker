@@ -4,16 +4,23 @@
 import argparse
 import base64
 import csv
+import email.utils
+import html
+import http.client
 import json
 import math
+import os
+import random
 import re
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
 from pathlib import Path
@@ -89,6 +96,10 @@ HEADERS = (
 )
 RETRIES = 3
 SITE_URL = "https://skybuybd.com"
+MAX_BODY_BYTES = 10 * 1024 * 1024
+MAX_RETRY_AFTER_SECONDS = 30.0
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_DEFAULT_URLOPEN = urllib.request.urlopen
 
 
 class HtmlNode:
@@ -174,11 +185,111 @@ class ScrapeError(Exception):
     """Raised when SkyBuy returns an invalid or unsuccessful response."""
 
 
+def _validate_skybuy_url(url: str) -> str:
+    """Validate that a URL is an HTTPS SkyBuy URL with no userinfo or odd port."""
+    if not isinstance(url, str) or "\\" in url or _CONTROL_CHARS_RE.search(url):
+        raise ScrapeError("SkyBuy URL contains invalid characters.")
+    parsed = urllib.parse.urlsplit(url)
+    hostname = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ScrapeError("SkyBuy URL contains an invalid port.") from error
+    if (
+        parsed.scheme != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+        or not (hostname == "skybuybd.com" or hostname.endswith(".skybuybd.com"))
+    ):
+        raise ScrapeError("SkyBuy product URL must use the SkyBuy HTTPS site.")
+    return url
+
+
+def _safe_public_url(value: str, base: str = SITE_URL) -> str:
+    """Normalize and allowlist an http/https URL, returning empty string if unsafe."""
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip()
+    if not raw or "\\" in raw or _CONTROL_CHARS_RE.search(raw):
+        return ""
+    resolved = urllib.parse.urljoin(base, raw)
+    if "\\" in resolved or _CONTROL_CHARS_RE.search(resolved):
+        return ""
+    parsed = urllib.parse.urlsplit(resolved)
+    if (
+        parsed.scheme not in ("https", "http")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return ""
+    try:
+        _ = parsed.port
+    except ValueError:
+        return ""
+    return resolved
+
+
+class _SkyBuyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every redirect hop against the SkyBuy HTTPS allowlist."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_skybuy_url(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+_SKYBUY_OPENER = urllib.request.build_opener(_SkyBuyRedirectHandler())
+
+
+def _open_url(request: urllib.request.Request, timeout: float) -> Any:
+    """Open a SkyBuy request with per-hop redirect validation."""
+    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+        return urllib.request.urlopen(request, timeout=timeout)
+    return _SKYBUY_OPENER.open(request, timeout=timeout)
+
+
+def _read_bounded_body(response: Any, max_bytes: int = MAX_BODY_BYTES) -> bytes:
+    """Read an HTTP response body up to max_bytes to prevent memory exhaustion."""
+    try:
+        body = response.read(max_bytes + 1)
+    except TypeError:
+        body = response.read()
+    if len(body) > max_bytes:
+        raise ScrapeError(
+            f"SkyBuy response exceeded maximum allowed size ({max_bytes} bytes)."
+        )
+    return body
+
+
+def _retry_delay(attempt: int, headers: Any = None) -> float:
+    """Compute retry backoff, honoring Retry-After headers when present."""
+    if headers is not None:
+        retry_after = headers.get("Retry-After") if hasattr(headers, "get") else None
+        if retry_after:
+            raw = str(retry_after).strip()
+            try:
+                seconds = float(raw)
+                return max(0.0, min(seconds, MAX_RETRY_AFTER_SECONDS))
+            except ValueError:
+                try:
+                    target = email.utils.parsedate_to_datetime(raw)
+                    if target.tzinfo is None:
+                        target = target.replace(tzinfo=timezone.utc)
+                    delta = (target - datetime.now(timezone.utc)).total_seconds()
+                    return max(0.0, min(delta, MAX_RETRY_AFTER_SECONDS))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+    return float(2**attempt) + random.uniform(0.0, 0.25)
+
+
 def fetch_search_page(keyword: str, page: int, timeout: float) -> dict[str, Any]:
     """Fetch one public search-results page from SkyBuy."""
     query = urllib.parse.urlencode({"keyword": keyword, "page": page})
+    url = _validate_skybuy_url(f"{API_URL}?{query}")
     request = urllib.request.Request(
-        f"{API_URL}?{query}",
+        url,
         headers={
             "Accept": "application/json",
             "Origin": "https://skybuybd.com",
@@ -188,9 +299,11 @@ def fetch_search_page(keyword: str, page: int, timeout: float) -> dict[str, Any]
     )
 
     for attempt in range(RETRIES):
+        headers = None
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
+            with _open_url(request, timeout=timeout) as response:
+                body = _read_bounded_body(response)
+            payload = json.loads(body.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ScrapeError("SkyBuy returned an unexpected search response.")
             result = payload.get("result")
@@ -200,18 +313,22 @@ def fetch_search_page(keyword: str, page: int, timeout: float) -> dict[str, Any]
                 raise ScrapeError("SkyBuy returned an unexpected search response.")
             return result
         except urllib.error.HTTPError as error:
+            headers = error.headers
             if error.code not in (429, 500, 502, 503, 504) or attempt == RETRIES - 1:
                 detail = error.read(300).decode("utf-8", "replace")
                 raise ScrapeError(
                     f"SkyBuy API returned HTTP {error.code}: {detail}"
                 ) from error
-        except urllib.error.URLError as error:
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as error:
             if attempt == RETRIES - 1:
-                raise ScrapeError(f"Could not reach the SkyBuy API: {error.reason}") from error
+                reason = getattr(error, "reason", error)
+                raise ScrapeError(f"Could not reach the SkyBuy API: {reason}") from error
+        except UnicodeDecodeError as error:
+            raise ScrapeError("SkyBuy returned invalid UTF-8.") from error
         except json.JSONDecodeError as error:
             raise ScrapeError("SkyBuy returned invalid JSON.") from error
 
-        time.sleep(2**attempt)
+        time.sleep(_retry_delay(attempt, headers))
 
     raise ScrapeError("SkyBuy request failed after all retries.")
 
@@ -220,40 +337,72 @@ def fetch_products(
     keyword: str, limit: int, workers: int, timeout: float
 ) -> list[dict[str, Any]]:
     """Fetch pages concurrently and keep unique products by code."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ScrapeError("Product limit must be a non-negative integer.")
     first_page = fetch_search_page(keyword, 1, timeout)
-    products = first_page["products"]
-    if not products:
+    first_products = list(first_page["products"])
+    if not first_products:
         return []
 
-    page_size = first_page.get("perPage") or len(products)
-    total = first_page.get("totalFound") or len(products)
-    if not isinstance(page_size, int) or page_size < 1:
+    raw_page_size = first_page.get("perPage")
+    if raw_page_size is None:
+        page_size = len(first_products)
+    elif isinstance(raw_page_size, bool) or not isinstance(raw_page_size, int) or raw_page_size < 1:
         raise ScrapeError("SkyBuy returned an invalid page size.")
-    if not isinstance(total, int) or total < 0:
-        raise ScrapeError("SkyBuy returned an invalid result count.")
-    pages = math.ceil(total / page_size)
-    if limit:
-        pages = min(pages, math.ceil(limit / page_size))
+    else:
+        page_size = raw_page_size
 
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        remaining_pages = executor.map(
-            lambda page: fetch_search_page(keyword, page, timeout),
-            range(2, pages + 1),
-        )
-        for result in remaining_pages:
-            products.extend(result["products"])
+    raw_total = first_page.get("totalFound")
+    if raw_total is None:
+        total = len(first_products)
+    elif isinstance(raw_total, bool) or not isinstance(raw_total, int) or raw_total < 0:
+        raise ScrapeError("SkyBuy returned an invalid result count.")
+    else:
+        total = raw_total
 
     unique: dict[str, dict[str, Any]] = {}
-    for product in products:
-        if not isinstance(product, dict) or product.get("code") is None:
-            raise ScrapeError("SkyBuy returned a product without a product code.")
-        unique[str(product["code"])] = product
-        if limit and len(unique) >= limit:
-            break
+    def add_products(items: list[Any]) -> bool:
+        for product in items:
+            if not isinstance(product, dict) or product.get("code") is None:
+                raise ScrapeError("SkyBuy returned a product without a product code.")
+            unique[str(product["code"])] = product
+            if limit and len(unique) >= limit:
+                return True
+        return False
+
+    if add_products(first_products):
+        return list(unique.values())
+
+    pages = math.ceil(total / page_size)
+    if pages <= 1:
+        return list(unique.values())
+
+    next_page = 2
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        while next_page <= pages and not (limit and len(unique) >= limit):
+            batch_end = min(pages + 1, next_page + workers)
+            if limit:
+                remaining_needed = limit - len(unique)
+                max_pages_needed = max(1, math.ceil(remaining_needed / page_size))
+                batch_end = min(batch_end, next_page + max_pages_needed)
+            batch_pages = list(range(next_page, batch_end))
+            results = list(
+                executor.map(
+                    lambda page: fetch_search_page(keyword, page, timeout),
+                    batch_pages,
+                )
+            )
+            for result in results:
+                if add_products(result["products"]):
+                    break
+            next_page = batch_end
+
     return list(unique.values())
 
 
-def parse_product_page(markup: str) -> dict[str, Any] | None:
+def parse_product_page(
+    markup: str, expected_code: str | None = None
+) -> dict[str, Any] | None:
     """Extract public product details and SEO metadata from a product page."""
     parser = ProductPageParser()
     parser.feed(markup)
@@ -273,7 +422,7 @@ def parse_product_page(markup: str) -> dict[str, Any] | None:
 
     title = next((node.text() for node in nodes if node.tag == "title"), "")
     heading = next((node.text() for node in nodes if node.tag == "h1"), "")
-    product_data = _next_flight_product(nodes)
+    product_data = _next_flight_product(nodes, expected_code=expected_code)
     detail_root = next(
         (node for node in nodes if "productDetailsPage" in classes(node)), None
     )
@@ -299,7 +448,8 @@ def parse_product_page(markup: str) -> dict[str, Any] | None:
     if image_section:
         for node in image_section.descendants():
             if node.tag == "img":
-                image = node.attrs.get("src") or node.attrs.get("data-src")
+                raw_image = node.attrs.get("src") or node.attrs.get("data-src")
+                image = _safe_public_url(raw_image) if raw_image else ""
                 if image and image not in images:
                     images.append(image)
 
@@ -393,9 +543,12 @@ def parse_product_page(markup: str) -> dict[str, Any] | None:
     }
 
 
-def _next_flight_product(nodes: list[HtmlNode]) -> dict[str, Any] | None:
+def _next_flight_product(
+    nodes: list[HtmlNode], expected_code: str | None = None
+) -> dict[str, Any] | None:
     """Find the product record embedded in Next.js Flight script payloads."""
     marker = "self.__next_f.push("
+    fallback: dict[str, Any] | None = None
     for node in nodes:
         if node.tag != "script":
             continue
@@ -406,7 +559,8 @@ def _next_flight_product(nodes: list[HtmlNode]) -> dict[str, Any] | None:
         while (marker_at := script.find(marker, search_from)) >= 0:
             array_start = script.find("[", marker_at + len(marker))
             if array_start < 0:
-                break
+                search_from = marker_at + len(marker)
+                continue
 
             depth = 0
             in_string = False
@@ -432,7 +586,8 @@ def _next_flight_product(nodes: list[HtmlNode]) -> dict[str, Any] | None:
                         array_end = index + 1
                         break
             if array_end < 0:
-                break
+                search_from = marker_at + len(marker)
+                continue
 
             search_from = array_end
             try:
@@ -453,14 +608,31 @@ def _next_flight_product(nodes: list[HtmlNode]) -> dict[str, Any] | None:
                     value = json.loads(record[separator + 1 :])
                 except json.JSONDecodeError:
                     continue
-                product = _find_product_record(value)
+                product = _find_product_record(value, expected_code=expected_code)
                 if product:
-                    return product
-    return None
+                    if expected_code and _record_matches_code(product, expected_code):
+                        return product
+                    if fallback is None:
+                        fallback = product
+    return fallback
 
 
-def _find_product_record(value: Any) -> dict[str, Any] | None:
+def _record_matches_code(record: dict[str, Any], expected_code: str) -> bool:
+    code = str(record.get("code") or "").strip().lower()
+    target = str(expected_code).strip().lower()
+    if not code or not target:
+        return False
+    return (
+        code == target
+        or code.removeprefix("abb-") == target.removeprefix("abb-")
+    )
+
+
+def _find_product_record(
+    value: Any, expected_code: str | None = None
+) -> dict[str, Any] | None:
     pending = [value]
+    fallback: dict[str, Any] | None = None
     while pending:
         current = pending.pop()
         if isinstance(current, dict):
@@ -473,11 +645,14 @@ def _find_product_record(value: Any) -> dict[str, Any] | None:
                     or "images" in current
                 )
             ):
-                return current
+                if expected_code and _record_matches_code(current, expected_code):
+                    return current
+                if fallback is None:
+                    fallback = current
             pending.extend(current.values())
         elif isinstance(current, list):
             pending.extend(current)
-    return None
+    return fallback
 
 
 def fetch_product_details(
@@ -493,21 +668,13 @@ def fetch_product_details(
         product.get("href"),
     )
     if page_url:
-        url = urllib.parse.urljoin(SITE_URL, str(page_url))
-        parsed_url = urllib.parse.urlparse(url)
-        if (
-            parsed_url.scheme != "https"
-            or parsed_url.hostname is None
-            or not (
-                parsed_url.hostname == "skybuybd.com"
-                or parsed_url.hostname.endswith(".skybuybd.com")
-            )
-        ):
-            raise ScrapeError("SkyBuy product URL must use the SkyBuy HTTPS site.")
-        path_code = parsed_url.path.rsplit("/", 1)[-1]
+        url = _validate_skybuy_url(urllib.parse.urljoin(SITE_URL, str(page_url)))
+        path_code = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
     else:
         path_code = _product_page_code(code)
-        url = f"{SITE_URL}/product/{urllib.parse.quote(path_code, safe='-')}"
+        url = _validate_skybuy_url(
+            f"{SITE_URL}/product/{urllib.parse.quote(path_code, safe='-')}"
+        )
     request = urllib.request.Request(
         url,
         headers={
@@ -518,10 +685,14 @@ def fetch_product_details(
     )
 
     for attempt in range(RETRIES):
+        headers = None
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                markup = response.read().decode("utf-8", "replace")
-            details = parse_product_page(markup)
+            with _open_url(request, timeout=timeout) as response:
+                markup = _read_bounded_body(response).decode("utf-8", "replace")
+            try:
+                details = parse_product_page(markup, expected_code=code)
+            except TypeError:
+                details = parse_product_page(markup)
             if details:
                 details["product_url"] = url
                 product_id = (details.get("metadata") or {}).get("product:id")
@@ -546,7 +717,9 @@ def fetch_product_details(
                             details["description"] = (
                                 description or details["description"]
                             )
-                            details["description_html"] = description_markup
+                            details["description_html"] = sanitize_description_html(
+                                description_markup
+                            )
                             details["images"].extend(
                                 image
                                 for image in images
@@ -554,18 +727,20 @@ def fetch_product_details(
                             )
             return details
         except urllib.error.HTTPError as error:
+            headers = error.headers
             if error.code == 404:
                 return None
             if error.code not in (429, 500, 502, 503, 504) or attempt == RETRIES - 1:
                 raise ScrapeError(
                     f"SkyBuy product page returned HTTP {error.code} for {path_code}."
                 ) from error
-        except urllib.error.URLError as error:
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as error:
             if attempt == RETRIES - 1:
+                reason = getattr(error, "reason", error)
                 raise ScrapeError(
-                    f"Could not load product page {path_code}: {error.reason}"
+                    f"Could not load product page {path_code}: {reason}"
                 ) from error
-        time.sleep(2**attempt)
+        time.sleep(_retry_delay(attempt, headers))
 
     return None
 
@@ -582,7 +757,7 @@ def _product_page_code(code: str) -> str:
 
 def fetch_description_html(product_id: str, timeout: float) -> str:
     """Fetch the product's public long-description HTML."""
-    url = (
+    url = _validate_skybuy_url(
         "https://api.skybuybd.com/v1/customer/description/"
         + urllib.parse.quote(product_id, safe="-")
     )
@@ -598,28 +773,33 @@ def fetch_description_html(product_id: str, timeout: float) -> str:
     )
 
     for attempt in range(RETRIES):
+        headers = None
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
+            with _open_url(request, timeout=timeout) as response:
+                body = _read_bounded_body(response)
+            payload = json.loads(body.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ScrapeError("SkyBuy returned an unexpected description response.")
-            result = payload.get("result")
-            return result if isinstance(result, str) else ""
+            return _extract_description_payload(payload)
         except urllib.error.HTTPError as error:
+            headers = error.headers
             if error.code == 404:
                 return ""
             if error.code not in (429, 500, 502, 503, 504) or attempt == RETRIES - 1:
                 raise ScrapeError(
                     f"SkyBuy description endpoint returned HTTP {error.code}."
                 ) from error
-        except urllib.error.URLError as error:
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as error:
             if attempt == RETRIES - 1:
+                reason = getattr(error, "reason", error)
                 raise ScrapeError(
-                    f"Could not load description for {product_id}: {error.reason}"
+                    f"Could not load description for {product_id}: {reason}"
                 ) from error
+        except UnicodeDecodeError as error:
+            raise ScrapeError("SkyBuy returned invalid description UTF-8.") from error
         except json.JSONDecodeError as error:
             raise ScrapeError("SkyBuy returned invalid description JSON.") from error
-        time.sleep(2**attempt)
+        time.sleep(_retry_delay(attempt, headers))
 
     return ""
 
@@ -630,23 +810,194 @@ def _skybuy_bcode(product_code: str) -> str:
     return (encoded[:1] + str(len(product_code) % 9) + encoded[1:])[::-1]
 
 
+def _extract_description_payload(payload: dict[str, Any]) -> str:
+    """Extract a text or HTML description from supported SkyBuy API shapes."""
+    for key in ("result", "data", "description", "content", "html", "detail"):
+        value = payload.get(key)
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict):
+            nested = _extract_description_payload(value)
+            if nested:
+                return nested
+        if isinstance(value, list):
+            parts = []
+            for item in value:
+                if isinstance(item, str):
+                    parts.append(item)
+                elif isinstance(item, dict):
+                    nested = _extract_description_payload(item)
+                    if nested:
+                        parts.append(nested)
+            if parts:
+                return "\n".join(parts)
+    return ""
+
+
 def parse_description_markup(markup: str) -> tuple[str, list[str]]:
     """Extract readable description text and images from source HTML."""
     parser = ProductPageParser()
     parser.feed(markup)
-    text = re.sub(
-        r"\b(?:null|undefined)\b",
-        "",
-        parser.root.text(),
-        flags=re.IGNORECASE,
-    ).strip()
+    ignored_tags = {"script", "style", "template", "svg", "noscript"}
+    text_parts: list[str] = []
+
+    def collect(node: HtmlNode) -> None:
+        if node.tag in ignored_tags:
+            return
+        for child in node.children:
+            if isinstance(child, str):
+                stripped = child.strip().lower()
+                if stripped in {"null", "undefined"}:
+                    continue
+                text_parts.append(child)
+            else:
+                collect(child)
+
+    collect(parser.root)
+    text = re.sub(r"\s+", " ", " ".join(text_parts)).strip(" \t\r\n|")
+    text = re.sub(r"^[\\|/.\s]+$", "", text).strip()
+    if text.lower() in {"null", "undefined"}:
+        text = ""
     images: list[str] = []
     for node in parser.root.descendants():
         if node.tag == "img":
-            image = node.attrs.get("src") or node.attrs.get("data-src")
+            raw_image = (
+                node.attrs.get("src")
+                or node.attrs.get("data-src")
+                or node.attrs.get("data-original")
+                or node.attrs.get("data-lazy-src")
+            )
+            image = _safe_public_url(raw_image) if raw_image else ""
             if image and image not in images:
                 images.append(image)
+    if text and not re.search(r"[^\W\d_]", text, flags=re.UNICODE):
+        text = ""
     return text, images
+
+
+def sanitize_description_html(markup: str) -> str:
+    """Keep useful rich-description markup while dropping unsafe elements."""
+    parser = ProductPageParser()
+    parser.feed(markup)
+    allowed_tags = {
+        "a", "b", "blockquote", "br", "caption", "div", "em", "h1", "h2",
+        "h3", "h4", "hr", "i", "img", "li", "ol", "p", "span", "strong",
+        "table", "tbody", "td", "th", "thead", "tr", "u", "ul",
+    }
+    void_tags = {"br", "hr", "img"}
+    blocked_tags = {
+        "embed", "form", "iframe", "noscript", "object", "script", "style",
+        "svg", "template",
+    }
+    allowed_attributes = {"alt", "height", "href", "src", "title", "width"}
+    allowed_style = {
+        "background-color", "color", "display", "font-size", "font-style",
+        "font-weight", "height", "margin", "margin-bottom", "margin-top",
+        "max-width", "text-align", "vertical-align", "width",
+    }
+    non_negative_style = {
+        "height", "margin", "margin-bottom", "margin-top", "max-width", "width",
+    }
+    output: list[str] = []
+
+    def safe_url(attribute: str, value: str) -> str:
+        raw = value.strip()
+        if not raw or "\\" in raw or _CONTROL_CHARS_RE.search(raw):
+            return ""
+        resolved = urllib.parse.urljoin(SITE_URL, raw)
+        if "\\" in resolved or _CONTROL_CHARS_RE.search(resolved):
+            return ""
+        parsed = urllib.parse.urlsplit(resolved)
+        hostname = (parsed.hostname or "").lower()
+        try:
+            port = parsed.port
+        except ValueError:
+            return ""
+        if (
+            parsed.scheme != "https"
+            or parsed.username is not None
+            or parsed.password is not None
+            or port not in (None, 443)
+            or not (
+                hostname == "skybuybd.com"
+                or hostname.endswith(".skybuybd.com")
+                or hostname == "alicdn.com"
+                or hostname.endswith(".alicdn.com")
+            )
+        ):
+            return ""
+        if attribute == "src" and parsed.hostname is None:
+            return ""
+        return html.escape(resolved, quote=True)
+
+    def safe_style(value: str) -> str:
+        declarations = []
+        for declaration in value.split(";"):
+            name, separator, content = declaration.partition(":")
+            name = name.strip().lower()
+            content = content.strip()
+            if (
+                separator
+                and name in allowed_style
+                and re.fullmatch(r"[\w\s#.,%()-]+", content)
+                and not re.search(r"url|expression|javascript", content, re.I)
+            ):
+                if name in non_negative_style and re.search(r"(?:^|\s)-", content):
+                    continue
+                if name == "display" and content.lower() not in {
+                    "block", "inline", "inline-block", "flex", "table", "none",
+                }:
+                    continue
+                declarations.append(f"{name}:{content}")
+        return ";".join(declarations)
+
+    def render(node: HtmlNode) -> None:
+        for child in node.children:
+            if isinstance(child, str):
+                output.append(html.escape(child, quote=False))
+                continue
+            tag = child.tag.lower()
+            if tag in blocked_tags:
+                continue
+            if tag not in allowed_tags:
+                render(child)
+                continue
+            attributes: list[str] = []
+            has_href = False
+            for name, raw_value in child.attrs.items():
+                name = name.lower()
+                value = str(raw_value or "").strip()
+                if not value:
+                    continue
+                if name in {"href", "src"}:
+                    value = safe_url(name, value)
+                    if not value:
+                        continue
+                    if tag == "a" and name == "href":
+                        has_href = True
+                elif name == "style":
+                    value = safe_style(value)
+                    if not value:
+                        continue
+                    value = html.escape(value, quote=True)
+                elif name in allowed_attributes and name not in {"href", "src"}:
+                    if name in {"width", "height"} and not re.fullmatch(
+                        r"\d{1,4}", value
+                    ):
+                        continue
+                    value = html.escape(value, quote=True)
+                else:
+                    continue
+                attributes.append(f' {name}="{value}"')
+            if has_href:
+                attributes.append(' rel="noopener noreferrer"')
+            output.append(f"<{tag}{''.join(attributes)}>")
+            if tag not in void_tags:
+                render(child)
+                output.append(f"</{tag}>")
+
+    render(parser.root)
+    return "".join(output).strip()
 
 
 def fetch_product_details_batch(
@@ -700,8 +1051,8 @@ def _image_urls(*sources: Any) -> list[str]:
                 )
             if not isinstance(candidate, str) or not candidate.strip():
                 continue
-            url = urllib.parse.urljoin(SITE_URL, candidate.strip())
-            if url not in urls:
+            url = _safe_public_url(candidate)
+            if url and url not in urls:
                 urls.append(url)
     return urls
 
@@ -756,7 +1107,14 @@ def product_to_row(
 ) -> dict[str, str]:
     """Map listing and product-page data to the expanded CSV columns."""
     details = details or {}
-    product = {**(details.get("product_data") or {}), **product}
+    source_product = product
+    detail_data = details.get("product_data") or {}
+    product = dict(detail_data)
+    for key, value in source_product.items():
+        if value is not None and value != "" and value != [] and value != {}:
+            product[key] = value
+        elif key not in product:
+            product[key] = value
     code = str(product["code"])
     metadata = details.get("metadata") or {}
     specifications = dict(product.get("specification") or {})
@@ -848,14 +1206,17 @@ def product_to_row(
                 (original_amount - discounted_amount) / original_amount * 100
             )
     discount_percent_value = _decimal_value(discount_percent)
-    path_code = code if code.startswith("abb-") else f"abb-{code}"
+    path_code = _product_page_code(code)
     product_url = str(
         first_present(
             details.get("product_url"),
-            details.get("canonical_url"),
+            _safe_public_url(str(details.get("canonical_url") or "")),
             f"{SITE_URL}/product/{urllib.parse.quote(path_code, safe='-')}",
         )
     )
+    canonical_url = _safe_public_url(str(details.get("canonical_url") or ""))
+    og_url = _safe_public_url(str(metadata.get("og:url") or ""))
+    og_image = _safe_public_url(str(metadata.get("og:image") or ""))
     category_text = value_text(category)
     brand_text = value_text(brand)
     sku = value_text(first_present(product.get("sku"), f"PRD-{code}"))
@@ -953,11 +1314,11 @@ def product_to_row(
             "SEO Keywords": value_text(metadata.get("keywords")),
             "Meta Category": value_text(metadata.get("category")),
             "Meta Robots": value_text(metadata.get("robots")),
-            "Canonical URL": value_text(details.get("canonical_url")),
+            "Canonical URL": value_text(canonical_url),
             "Open Graph Title": value_text(metadata.get("og:title")),
             "Open Graph Description": value_text(metadata.get("og:description")),
-            "Open Graph URL": value_text(metadata.get("og:url")),
-            "Open Graph Image": value_text(metadata.get("og:image")),
+            "Open Graph URL": value_text(og_url),
+            "Open Graph Image": value_text(og_image),
             "Twitter Title": value_text(metadata.get("twitter:title")),
             "Twitter Description": value_text(metadata.get("twitter:description")),
             "Page Price": format_price(page_price),
@@ -968,6 +1329,18 @@ def product_to_row(
     return row
 
 
+def _neutralize_csv_cell(value: str) -> str:
+    """Neutralize leading spreadsheet formula triggers while keeping negative numbers."""
+    if not value:
+        return value
+    first = value[0]
+    if first in ("=", "+", "@", "\t", "\r"):
+        return "'" + value
+    if first == "-" and not re.fullmatch(r"-\d+(?:[.,]\d+)*%?", value.strip()):
+        return "'" + value
+    return value
+
+
 def write_csv(
     products: list[dict[str, Any]],
     keyword: str,
@@ -976,20 +1349,40 @@ def write_csv(
     category_override: str | None = None,
     brand_override: str | None = None,
 ) -> None:
-    """Write products with the original columns plus every added data field."""
-    with output.open("w", encoding="utf-8-sig", newline="") as csv_file:
-        writer = csv.DictWriter(csv_file, fieldnames=HEADERS, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(
-            product_to_row(
-                product,
-                keyword,
-                details[index] if details else None,
-                category_override,
-                brand_override,
-            )
-            for index, product in enumerate(products)
-        )
+    """Atomically write products with formula neutralization to CSV."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{output.name}.", dir=output.parent
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8-sig", newline="") as csv_file:
+            writer = csv.DictWriter(csv_file, fieldnames=HEADERS, extrasaction="ignore")
+            writer.writeheader()
+            for index, product in enumerate(products):
+                row = product_to_row(
+                    product,
+                    keyword,
+                    details[index] if details else None,
+                    category_override,
+                    brand_override,
+                )
+                writer.writerow(
+                    {
+                        key: _neutralize_csv_cell(value)
+                        if isinstance(value, str)
+                        else value
+                        for key, value in row.items()
+                    }
+                )
+            csv_file.flush()
+            os.fsync(csv_file.fileno())
+        os.replace(temporary_name, output)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def positive_int(value: str) -> int:

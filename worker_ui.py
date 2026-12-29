@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import posixpath
 import secrets
 import signal
 import subprocess
@@ -32,6 +33,10 @@ SEARCH_RESULTS_LIMIT = 40
 FETCH_WORKERS = 4
 REQUEST_TIMEOUT = 20
 MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
+THUMBNAIL_CONCURRENCY = 4
+_THUMBNAIL_SEMAPHORE = threading.BoundedSemaphore(THUMBNAIL_CONCURRENCY)
+HANDLER_SOCKET_TIMEOUT = 30
+MAX_UI_LOG_LINES = 5000
 
 PAGE = """<!doctype html>
 <html lang="en">
@@ -69,9 +74,13 @@ PAGE = """<!doctype html>
       gap: 8px 12px; }
     .shell-body { display: grid; grid-template-columns: 190px minmax(0, 1fr);
       align-items: start; gap: 10px; }
-    .sidebar { position: sticky; top: 82px; display: grid; gap: 5px;
+    .sidebar { position: sticky; top: calc(var(--config-height, 82px) + 10px); display: grid; gap: 5px;
       padding: 8px; background: #fff; border: 1px solid #dfe6f0;
       border-radius: 9px; }
+    .nav-badge { display: inline-block; margin-left: 6px; padding: 0 6px;
+      border-radius: 9px; background: #dc3545; color: #fff;
+      font-size: .65rem; font-weight: 700; line-height: 1.4; }
+    .nav-badge[hidden] { display: none; }
     .sidebar-title { margin: 4px 6px; color: #64748b; font-size: .68rem;
       font-weight: 750; text-transform: uppercase; }
     .side-link { width: 100%; text-align: left; background: transparent;
@@ -109,7 +118,13 @@ PAGE = """<!doctype html>
     .status-cell { min-width: 0; }
     .status-cell small { display: block; color: #64748b; font-size: .68rem; font-weight: 650; }
     #state { display: inline-block; margin-top: 2px; padding: 2px 8px;
-      border-radius: 12px; background: #e8f7ef; color: #138251; font-weight: 700; }
+      border-radius: 12px; background: #eef2f7; color: #475569; font-weight: 700; }
+    #state.state-idle { background: #eef2f7; color: #475569; }
+    #state.state-results, #state.state-fetched { background: #e8efff; color: #2456ce; }
+    #state.state-searching, #state.state-fetching, #state.state-running { background: #dbeafe; color: #1d4ed8; }
+    #state.state-stopping, #state.state-stopped { background: #fff4d6; color: #8a5a00; }
+    #state.state-completed { background: #e8f7ef; color: #138251; }
+    #state.state-failed, #state.state-fetch_failed { background: #fde8e8; color: #b42318; }
     #current-product { display: block; overflow: hidden; white-space: nowrap;
       text-overflow: ellipsis; font-weight: 650; }
     .progress-wrap { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
@@ -134,7 +149,7 @@ PAGE = """<!doctype html>
       border: 1px solid #cbd5e1; border-radius: 5px; }
     .table-scroll { height: min(50vh, 550px); min-height: 280px; overflow: auto;
       border: 1px solid #e3e9f2; border-radius: 6px; }
-    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    table { width: 100%; min-width: 640px; border-collapse: collapse; table-layout: fixed; }
     thead { position: sticky; top: 0; z-index: 1; background: #f2f5fa; }
     th, td { padding: 6px 8px; text-align: left; vertical-align: middle;
       border-bottom: 1px solid #e8edf4; }
@@ -160,6 +175,8 @@ PAGE = """<!doctype html>
     .status-badge.created { background: #e8f7ef; color: #138251; }
     .status-badge.skipped { background: #fff4d6; color: #8a5a00; }
     .status-badge.failed { background: #fde8e8; color: #b42318; }
+    .status-badge.pending { background: #eef2f7; color: #64748b; }
+    .status-badge.running { background: #dbeafe; color: #1d4ed8; }
     .stat-card { padding: 8px 10px; border: 1px solid #e3e9f2; border-radius: 7px; }
     .stat-card strong { display: block; margin-top: 2px; color: #172b4d; font-size: 1.15rem; }
     .stat-card.success-stat strong { color: #139b67; }
@@ -255,7 +272,7 @@ PAGE = """<!doctype html>
       </div>
     </div>
     <div class="action-group">
-      <small>General</small>
+      <small>General · Limits: <span id="limit-readout">3 fetch / 3 create</span></small>
       <div class="action-buttons">
         <button id="reset-tables" class="quiet" type="button" disabled>Reset Tables</button>
       </div>
@@ -282,7 +299,7 @@ PAGE = """<!doctype html>
       <p class="sidebar-title">Manager</p>
       <button class="side-link" type="button" data-page="workspace" aria-current="page">Workflow</button>
       <button class="side-link" type="button" data-page="settings">Settings</button>
-      <button class="side-link" type="button" data-page="activity">Activity &amp; errors</button>
+      <button class="side-link" type="button" data-page="activity">Activity &amp; errors <span id="error-badge" class="nav-badge" hidden>0</span></button>
     </aside>
     <div class="main-view">
     <section id="view-workspace" class="main-view panel workspace" aria-label="Product workspace">
@@ -357,13 +374,17 @@ PAGE = """<!doctype html>
           <input id="fetch-number" type="number" min="1" max="40" value="3" required>
         </label>
         <label>Create number
-          <small>Maximum number selected for one upload run.</small>
-          <input id="create-number" type="number" min="1" max="3" value="3" required>
+          <small>Maximum number selected for one upload run (cannot exceed fetch number).</small>
+          <input id="create-number" type="number" min="1" max="40" value="3" required>
         </label>
       </div>
       <p class="subtle" style="margin-top:12px">
         Existing CN2BD SKUs are skipped. Failed products remain in the queue and can be retried;
         cancellation finishes the current product before stopping.
+      </p>
+      <p class="subtle" style="margin-top:8px">
+        <strong>Note:</strong> SKU matrix generation (<code>SHOP-CCCBBBPPPVVV</code>) is Desktop-only;
+        web uploads use source SKUs.
       </p>
     </section>
     <section id="view-activity" class="main-view" hidden>
@@ -383,7 +404,11 @@ let cursor = 0;
 let results = [];
 let fetched = [];
 let uploadQueue = [];
+const MAX_LOG_LINES = 5000;
 let allLogLines = [];
+let unreadErrors = 0;
+let activePage = "workspace";
+let lastCreateLimit = Number(document.getElementById("create-number")?.value || 3);
 let currentState = "idle";
 let fetchedSignature = "";
 let queueSignature = null;
@@ -417,8 +442,15 @@ function setActiveTab(type) {
   }
 }
 function setActivePage(name) {
+  activePage = name;
   for (const page of ["workspace", "settings", "activity"]) {
     byId("view-" + page).hidden = page !== name;
+  }
+  if (name === "activity") {
+    unreadErrors = 0;
+    const badge = byId("error-badge");
+    badge.textContent = "0";
+    badge.hidden = true;
   }
   document.querySelectorAll(".side-link").forEach(button => {
     if (button.dataset.page === name) {
@@ -494,10 +526,6 @@ function buttonState() {
   byId("upload").disabled = busy || !canUpload ||
     selectedQueue === 0 || selectedQueue > createLimit ||
     createLimit > fetchLimit || selectedAlreadyProcessed;
-  byId("upload").textContent =
-    currentState === "failed" || currentState === "stopped"
-      ? "Upload / Retry Selected"
-      : "Upload Queue";
   byId("retry-failed").disabled = busy || !["failed", "stopped"].includes(currentState) ||
     !retryable.length || retryable.length > createLimit;
   byId("retry-failed").textContent = "Retry Remaining (" + retryable.length + ")";
@@ -515,10 +543,15 @@ function buttonState() {
   byId("empty-queue").disabled = busy || !uploadQueue.length;
   byId("select-failed").disabled = busy || !retryable.length;
   byId("reset-tables").disabled = busy || !hasTables;
+  byId("limit-readout").textContent = fetchLimit + " fetch / " + createLimit + " create";
   byId("fetch").textContent =
     "Fetch Selected Details (" + selectedResults + "/" + fetchLimit + ")";
+  const uploadLabel =
+    currentState === "failed" || currentState === "stopped"
+      ? "Upload / Retry"
+      : "Upload Queue";
   byId("upload").textContent =
-    "Upload Queue (" + selectedQueue + "/" + createLimit + ")";
+    uploadLabel + " (" + selectedQueue + "/" + createLimit + ")";
   byId("result-count").textContent = results.length + " Results";
   byId("results-selected").textContent = selectedResults + " selected";
   byId("fetched-count").textContent = fetched.length + " Fetched";
@@ -561,7 +594,7 @@ function renderTable(items, target, type, selectedCodes = []) {
       }
       if (checkedCodes("#" + target + " input").length > currentMax) {
         check.checked = false;
-        setMessage("Selection cannot exceed the available fetch/create limit.");
+        setMessage("Selection cannot exceed the limit of " + currentMax + " item(s).");
       }
       buttonState();
     });
@@ -588,9 +621,12 @@ function renderTable(items, target, type, selectedCodes = []) {
     if (type === "queue" && item.uploadStatus) {
       const badge = document.createElement("span");
       badge.className = "status-badge " + item.uploadStatus;
-      badge.textContent = item.uploadStatus === "failed"
-        ? "Failed · retry available"
-        : item.uploadStatus === "created" ? "Created" : "Skipped · already exists";
+      badge.textContent =
+        item.uploadStatus === "failed" ? "Failed · retry available"
+        : item.uploadStatus === "created" ? "Created"
+        : item.uploadStatus === "running" ? "Uploading now"
+        : item.uploadStatus === "pending" ? "Pending"
+        : "Skipped · already exists";
       title.append(badge);
     }
     row.insertCell().textContent = item.price || "";
@@ -645,10 +681,26 @@ async function refresh() {
     const status = await requestJson("/api/status");
     currentState = status.state;
     uploadOutcomes = status.upload_outcomes || {};
+    if (uploadQueue.length && Object.keys(uploadOutcomes).length) {
+      const nextQueue = uploadQueue.map(item => ({
+        ...item,
+        uploadStatus: uploadOutcomes[String(item.code)] || item.uploadStatus || ""
+      }));
+      const queueChanged = nextQueue.some((item, index) =>
+        item.uploadStatus !== uploadQueue[index]?.uploadStatus
+      );
+      if (queueChanged) {
+        uploadQueue = nextQueue;
+        queueSignature = null;
+        renderQueue();
+      }
+    }
     const progress = status.progress || currentProgress;
     currentProgress = progress;
     const stateLabel = currentState.replaceAll("_", " ");
-    byId("state").textContent = stateLabel;
+    const stateEl = byId("state");
+    stateEl.textContent = stateLabel;
+    stateEl.className = "state-" + currentState;
     byId("status-description").textContent =
       currentState === "running" ? "Worker is processing products" :
       currentState === "failed" ? "Worker stopped with an error" :
@@ -711,24 +763,41 @@ async function refresh() {
     }
     const generation = tableGeneration;
     const output = await requestJson("/api/logs?after=" + cursor);
+    let newErrors = 0;
+    let lastErrorLine = "";
     for (const entry of output.logs) {
       const line = entry.line.replace(/\\r?\\n$/, "");
       allLogLines.push(line);
+      if (allLogLines.length > MAX_LOG_LINES) {
+        allLogLines.splice(0, allLogLines.length - MAX_LOG_LINES);
+      }
       const row = document.createElement("div");
       row.className = "log-line";
       if (/^(Created product:|Sync complete:|All selected products)/.test(line)) {
         row.classList.add("success-log");
       } else if (/^Warning:/.test(line)) {
         row.classList.add("warning-log");
-      } else if (/^(Error:|.*failed; exit code [1-9])/.test(line)) {
+      } else if (/^(Error:|.*failed; exit code [1-9]|Search failed:|Fetch failed)/.test(line)) {
         row.classList.add("error-log");
+        newErrors += 1;
+        lastErrorLine = line;
       }
       const timestamp = document.createElement("span");
       timestamp.className = "log-time";
       timestamp.textContent = new Date().toLocaleTimeString() + "  ";
       row.append(timestamp, document.createTextNode(line));
       logs.append(row);
+      while (logs.childElementCount > MAX_LOG_LINES) {
+        logs.firstElementChild.remove();
+      }
       cursor = entry.id;
+    }
+    if (newErrors > 0 && activePage !== "activity") {
+      unreadErrors += newErrors;
+      const badge = byId("error-badge");
+      badge.textContent = String(unreadErrors);
+      badge.hidden = false;
+      setMessage(lastErrorLine + " (See Activity & errors)");
     }
     if (output.logs.length) {
       logs.scrollTop = logs.scrollHeight;
@@ -756,12 +825,7 @@ async function refresh() {
 }
 document.querySelector("#search-form").addEventListener("submit", async event => {
   event.preventDefault();
-  setMessage("");
-  tableGeneration += 1;
-  clearTables();
-  setActivePage("workspace");
-  setActiveTab("results");
-  byId("logs-panel").open = true;
+  setMessage("Searching SkyBuy…");
   buttonState();
   try {
     const result = await requestJson("/api/search", {
@@ -772,9 +836,14 @@ document.querySelector("#search-form").addEventListener("submit", async event =>
         keyword: byId("keyword").value
       })
     });
+    tableGeneration += 1;
+    clearTables();
     results = result.products;
     pageIndexes.results = 0;
     renderTable(results, "results-body", "results");
+    setActivePage("workspace");
+    setActiveTab("results");
+    byId("logs-panel").open = true;
     setMessage("Select the products you want to fetch. Search is limited to 40 results.");
     await refresh();
   } catch (error) { setMessage(error.message); }
@@ -861,6 +930,7 @@ byId("reset-tables").addEventListener("click", async () => {
       body: JSON.stringify({})
     });
     tableGeneration += 1;
+    allLogLines = [];
     clearTables();
     setActiveTab("results");
     setMessage("Tables cleared. Live output was kept.");
@@ -980,19 +1050,44 @@ for (const name of Object.keys(views)) {
 document.querySelectorAll(".side-link").forEach(button => {
   button.addEventListener("click", () => setActivePage(button.dataset.page));
 });
-byId("clear-logs").addEventListener("click", () => logs.replaceChildren());
+byId("clear-logs").addEventListener("click", () => {
+  logs.replaceChildren();
+  allLogLines = [];
+  updateSummary(currentProgress);
+});
 function enforceQueueLimit() {
-  const maximum = Number(byId("create-number").value || 0);
+  const fetchMax = Math.max(1, Number(byId("fetch-number").value || 1));
+  const createInput = byId("create-number");
+  let maximum = Math.max(1, Math.min(Number(createInput.value || 1), fetchMax));
+  if (Number(createInput.value) !== maximum) createInput.value = String(maximum);
   if (uploadQueue.length > maximum) {
+    const dropCount = uploadQueue.length - maximum;
+    if (!confirm("Lowering create number removes " + dropCount + " queued product(s). Continue?")) {
+      createInput.value = String(Math.min(uploadQueue.length, fetchMax));
+      lastCreateLimit = Number(createInput.value);
+      return;
+    }
     uploadQueue = uploadQueue.slice(0, maximum);
+    queueSignature = null;
     renderQueue();
     setMessage("Upload queue trimmed to the updated create number.");
   }
+  lastCreateLimit = maximum;
 }
 byId("create-number").addEventListener("change", () => {
   enforceQueueLimit();
   buttonState();
 });
+const configBar = document.querySelector(".config-bar");
+if (configBar && typeof ResizeObserver === "function") {
+  new ResizeObserver(entries => {
+    for (const entry of entries) {
+      document.documentElement.style.setProperty(
+        "--config-height", Math.ceil(entry.contentRect.height + 18) + "px"
+      );
+    }
+  }).observe(configBar);
+}
 for (const type of Object.keys(views)) updateTableView(type);
 buttonState();
 setInterval(refresh, 1000);
@@ -1028,13 +1123,16 @@ def validate_thumbnail_url(value: str) -> str:
         port = parsed.port
     except ValueError as error:
         raise ValueError("Thumbnail URL must use a valid HTTPS port.") from error
+    normalized_path = posixpath.normpath(parsed.path) if parsed.path else ""
     if (
         parsed.scheme != "https"
         or parsed.hostname != "cbu01.alicdn.com"
         or parsed.username
         or parsed.password
         or port not in (None, 443)
-        or not parsed.path.startswith("/img/")
+        or "\\" in parsed.path
+        or ".." in parsed.path.split("/")
+        or not normalized_path.startswith("/img/")
         or parsed.fragment
     ):
         raise ValueError("Thumbnail URL must be an HTTPS product image on cbu01.alicdn.com.")
@@ -1048,32 +1146,42 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def fetch_thumbnail(value: str) -> tuple[str, bytes]:
     image_url = validate_thumbnail_url(value)
-    request = urllib.request.Request(
-        image_url,
-        headers={
-            "Accept": "image/*",
-            "User-Agent": "SkyBuyCN2BDWorker/1.0",
-        },
-    )
-    opener = urllib.request.build_opener(_NoRedirectHandler)
-    with opener.open(request, timeout=REQUEST_TIMEOUT) as response:
-        validate_thumbnail_url(response.geturl())
-        content_type = response.headers.get_content_type()
-        if content_type not in {
-            "image/avif",
-            "image/gif",
-            "image/jpeg",
-            "image/png",
-            "image/webp",
-        }:
-            raise ValueError("Thumbnail source did not return an image.")
-        content_length = response.headers.get("Content-Length")
-        if content_length and int(content_length) > MAX_THUMBNAIL_BYTES:
+    if not _THUMBNAIL_SEMAPHORE.acquire(timeout=REQUEST_TIMEOUT):
+        raise ValueError("Too many concurrent thumbnail requests.")
+    try:
+        request = urllib.request.Request(
+            image_url,
+            headers={
+                "Accept": "image/*",
+                "User-Agent": "SkyBuyCN2BDWorker/1.0",
+            },
+        )
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        with opener.open(request, timeout=REQUEST_TIMEOUT) as response:
+            validate_thumbnail_url(response.geturl())
+            content_type = response.headers.get_content_type()
+            if content_type not in {
+                "image/avif",
+                "image/gif",
+                "image/jpeg",
+                "image/png",
+                "image/webp",
+            }:
+                raise ValueError("Thumbnail source did not return an image.")
+            content_length = response.headers.get("Content-Length")
+            if content_length:
+                try:
+                    parsed_length = int(content_length)
+                except ValueError as error:
+                    raise ValueError("Thumbnail source returned an invalid Content-Length.") from error
+                if parsed_length > MAX_THUMBNAIL_BYTES:
+                    raise ValueError("Thumbnail is larger than the 2 MiB limit.")
+            image_data = response.read(MAX_THUMBNAIL_BYTES + 1)
+        if len(image_data) > MAX_THUMBNAIL_BYTES:
             raise ValueError("Thumbnail is larger than the 2 MiB limit.")
-        image_data = response.read(MAX_THUMBNAIL_BYTES + 1)
-    if len(image_data) > MAX_THUMBNAIL_BYTES:
-        raise ValueError("Thumbnail is larger than the 2 MiB limit.")
-    return content_type, image_data
+        return content_type, image_data
+    finally:
+        _THUMBNAIL_SEMAPHORE.release()
 
 
 def parse_limit(value: Any, label: str, maximum: int | None = None) -> int:
@@ -1135,6 +1243,7 @@ class WorkerController:
         self._upload_url = sync_cn2bd.OWNER_URL
         self._fetch_number = 0
         self._temp_dir: tempfile.TemporaryDirectory[str] | None = None
+        self._reader_thread: threading.Thread | None = None
 
     def _append_log(self, line: str) -> None:
         with self._lock:
@@ -1239,8 +1348,9 @@ class WorkerController:
                 "total": len(selected),
                 "message": f"Fetching details for {len(selected)} product(s)",
             }
+            keyword = self._keyword
         threading.Thread(
-            target=self._fetch_thread, args=(selected, self._keyword), daemon=True
+            target=self._fetch_thread, args=(selected, keyword), daemon=True
         ).start()
 
     def _fetch_thread(
@@ -1335,7 +1445,7 @@ class WorkerController:
         if bool(username) != bool(password):
             raise ValueError("Provide both CN2BD username and password, or leave both blank.")
         with self._lock:
-            if self._state not in {"fetched", "failed", "stopped"}:
+            if self._state not in {"fetched", "failed", "stopped", "completed"}:
                 raise ValueError("Fetch and review products before uploading.")
             if create_number > self._fetch_number:
                 raise ValueError("Create number cannot exceed the fetch number.")
@@ -1345,30 +1455,51 @@ class WorkerController:
                 raise ValueError("Upload selection cannot exceed the create number.")
             if any(code not in self._fetched_rows for code in codes):
                 raise ValueError("Upload selection contains an unfetched product.")
-            if self._state in {"failed", "stopped"} and any(
+            if self._state in {"failed", "stopped", "completed"} and any(
                 self._upload_outcomes.get(code) in {"created", "skipped"}
                 for code in codes
             ):
                 raise ValueError("Successfully processed products cannot be uploaded again.")
-            products = [self._fetched_rows[code][1] for code in codes]
-            upload_sku_to_code: dict[str, str] = {}
-            if sku_settings is not None:
+            prev_state = self._state
+            products = [dict(self._fetched_rows[code][1]) for code in codes]
+            keyword = self._keyword
+            owner_url = self._upload_url
+            self._state = "starting"
+
+        upload_sku_to_code: dict[str, str] = {}
+        updated_settings: dict[str, Any] | None = None
+        sku_logs: list[str] = []
+        if sku_settings is not None:
+            try:
                 products, updated_settings = sku_matrix.apply_sku_matrix(
                     products, sku_settings
                 )
-                sku_matrix.save_settings(updated_settings)
-                upload_sku_to_code = {
-                    row["SKU"]: code for code, row in zip(codes, products)
-                }
-                for code, row in zip(codes, products):
-                    if "SKU Generation Error" not in row:
-                        self._append_log(
-                            f"CN2BD SKU assigned for SkyBuy product {code}: "
-                            f"{row['SKU']}"
-                        )
-            keyword = self._keyword
-            owner_url = self._upload_url
-            temp_dir = tempfile.TemporaryDirectory(prefix="cn2bd-selected-")
+            except Exception:
+                with self._lock:
+                    self._state = prev_state
+                raise
+            sku_errors = [
+                f"{code}: {row['SKU Generation Error']}"
+                for code, row in zip(codes, products)
+                if row.get("SKU Generation Error")
+            ]
+            if sku_errors:
+                with self._lock:
+                    self._state = prev_state
+                raise ValueError(
+                    "SKU generation failed; fix the matrix before uploading: "
+                    + "; ".join(sku_errors)
+                )
+            upload_sku_to_code = {
+                row["SKU"]: code for code, row in zip(codes, products)
+            }
+            sku_logs = [
+                f"CN2BD SKU assigned for SkyBuy product {code}: {row['SKU']}"
+                for code, row in zip(codes, products)
+            ]
+
+        temp_dir = tempfile.TemporaryDirectory(prefix="cn2bd-selected-")
+        try:
             rows_path = Path(temp_dir.name) / "selected_rows.json"
             rows_path.write_text(
                 json.dumps(products, ensure_ascii=False), encoding="utf-8"
@@ -1389,19 +1520,6 @@ class WorkerController:
             ]
             if username and password:
                 command.append("--credentials-stdin")
-            self._stop_requested = False
-            self._return_code = None
-            self._upload_sku_to_code = upload_sku_to_code
-            for code in codes:
-                self._upload_outcomes.pop(code, None)
-            self._state = "running"
-            self._started_at = time.time()
-            self._progress = {
-                "phase": "upload",
-                "current": 0,
-                "total": len(products),
-                "message": "Starting upload worker",
-            }
             try:
                 process = subprocess.Popen(
                     command,
@@ -1416,8 +1534,9 @@ class WorkerController:
                     start_new_session=(os.name == "posix"),
                 )
             except OSError as error:
-                self._state = "failed"
                 temp_dir.cleanup()
+                with self._lock:
+                    self._state = "failed"
                 self._record_failure(
                     "Could not start upload worker", [f"Could not start worker: {error}"]
                 )
@@ -1436,8 +1555,14 @@ class WorkerController:
                     process.stdin.close()
                 except (BrokenPipeError, OSError) as error:
                     process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
                     temp_dir.cleanup()
-                    self._state = "failed"
+                    with self._lock:
+                        self._state = "failed"
                     self._record_failure(
                         "Could not pass sign-in details to upload worker",
                         ["Could not securely pass sign-in details to the worker."],
@@ -1446,15 +1571,48 @@ class WorkerController:
                     raise ValueError(
                         "Could not pass sign-in details to the worker."
                     ) from error
+        except Exception:
+            try:
+                temp_dir.cleanup()
+            except OSError:
+                pass
+            raise
+
+        if updated_settings is not None:
+            try:
+                sku_matrix.save_settings(updated_settings)
+            except OSError as error:
+                self._append_log(
+                    f"Warning: could not persist updated SKU settings: {error}"
+                )
+
+        for message in sku_logs:
+            self._append_log(message)
+        with self._lock:
+            self._stop_requested = False
+            self._return_code = None
+            self._upload_sku_to_code = upload_sku_to_code
+            for code in codes:
+                self._upload_outcomes[code] = "pending"
+            self._state = "running"
+            self._started_at = time.time()
+            self._progress = {
+                "phase": "upload",
+                "current": 0,
+                "total": len(products),
+                "message": "Starting upload worker",
+            }
             self._process = process
             self._temp_dir = temp_dir
-            self._append_log(
-                f"Uploading {len(products)} selected product(s) to {owner_url}."
-            )
-            threading.Thread(
+            reader = threading.Thread(
                 target=self._read_output, args=(process,), daemon=True
-            ).start()
-            return process.pid
+            )
+            self._reader_thread = reader
+            reader.start()
+        self._append_log(
+            f"Uploading {len(products)} selected product(s) to {owner_url}."
+        )
+        return process.pid
 
     def _read_output(self, process: subprocess.Popen[str]) -> None:
         output_lines: list[str] = []
@@ -1471,6 +1629,12 @@ class WorkerController:
                                     self._progress["total"],
                                     self._progress["current"] + 1,
                                 )
+                                checking_sku = stripped.removeprefix(
+                                    "Checking CN2BD SKU:"
+                                ).strip()
+                                code = self._upload_sku_to_code.get(checking_sku)
+                                if code is not None:
+                                    self._upload_outcomes[code] = "running"
                             elif stripped.startswith("Sync complete:"):
                                 self._progress["current"] = self._progress["total"]
                             elif stripped.startswith("Product outcome:"):
@@ -1536,12 +1700,28 @@ class WorkerController:
             self._progress["message"] = "Stopping upload worker"
             if os.name == "posix":
                 try:
-                    os.kill(process.pid, signal.SIGINT)
+                    os.killpg(process.pid, signal.SIGINT)
                 except ProcessLookupError:
                     pass
             else:
                 process.terminate()
             return "Cancellation requested; the current product will finish first."
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        self.stop()
+        with self._lock:
+            reader = self._reader_thread
+            temp_dir = self._temp_dir
+        if reader is not None and reader.is_alive():
+            reader.join(timeout=timeout)
+        with self._lock:
+            temp_dir = self._temp_dir
+            self._temp_dir = None
+        if temp_dir is not None:
+            try:
+                temp_dir.cleanup()
+            except OSError:
+                pass
 
     def reset_tables(self) -> None:
         with self._lock:
@@ -1588,17 +1768,66 @@ class WorkerController:
 
 def make_handler(controller: WorkerController, token: str):
     class Handler(BaseHTTPRequestHandler):
+        timeout = HANDLER_SOCKET_TIMEOUT
+
+        def _send_security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+
+        def _allowed_hosts(self) -> set[str]:
+            port = self.server.server_port
+            return {
+                f"127.0.0.1:{port}",
+                f"localhost:{port}",
+                f"[::1]:{port}",
+            }
+
+        def _check_host(self) -> bool:
+            host = self.headers.get("Host", "").strip().lower()
+            if host not in self._allowed_hosts():
+                self._json({"error": "Invalid Host header."}, 403)
+                return False
+            return True
+
+        def _check_origin(self) -> bool:
+            sec_fetch_site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
+            if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+                self._json({"error": "Cross-site request rejected."}, 403)
+                return False
+            origin = self.headers.get("Origin", "").strip()
+            if origin:
+                parsed = urlsplit(origin)
+                if (
+                    parsed.scheme != "http"
+                    or parsed.netloc.lower() not in self._allowed_hosts()
+                    or parsed.path not in ("", "/")
+                ):
+                    self._json({"error": "Invalid Origin header."}, 403)
+                    return False
+            return True
+
         def _json(self, value: dict[str, Any], status: int = 200) -> None:
             data = json.dumps(value, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(data)
 
-        def _payload(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0"))
+        def _payload(self, allow_empty: bool = False) -> dict[str, Any]:
+            raw_length = self.headers.get("Content-Length")
+            if raw_length is None:
+                if allow_empty:
+                    return {}
+                raise ValueError("Request body must be between 1 byte and 16 KiB.")
+            try:
+                length = int(raw_length)
+            except ValueError as error:
+                raise ValueError("Invalid Content-Length header.") from error
+            if length == 0 and allow_empty:
+                return {}
             if length < 1 or length > BODY_LIMIT:
                 raise ValueError("Request body must be between 1 byte and 16 KiB.")
             payload = json.loads(self.rfile.read(length))
@@ -1607,6 +1836,8 @@ def make_handler(controller: WorkerController, token: str):
             return payload
 
         def do_GET(self) -> None:
+            if not self._check_host():
+                return
             path = urlsplit(self.path)
             if path.path == "/":
                 html = PAGE.replace("__TOKEN__", json.dumps(token)).encode("utf-8")
@@ -1614,6 +1845,7 @@ def make_handler(controller: WorkerController, token: str):
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(html)))
                 self.send_header("Cache-Control", "no-store")
+                self._send_security_headers()
                 self.end_headers()
                 self.wfile.write(html)
             elif path.path == "/api/image":
@@ -1635,7 +1867,7 @@ def make_handler(controller: WorkerController, token: str):
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(image_data)))
                 self.send_header("Cache-Control", "public, max-age=3600")
-                self.send_header("X-Content-Type-Options", "nosniff")
+                self._send_security_headers()
                 self.end_headers()
                 self.wfile.write(image_data)
             elif path.path == "/api/status":
@@ -1655,11 +1887,14 @@ def make_handler(controller: WorkerController, token: str):
                 self._json({"error": "Not found."}, 404)
 
         def do_POST(self) -> None:
+            if not self._check_host() or not self._check_origin():
+                return
             if self.headers.get("X-Worker-Token") != token:
                 self._json({"error": "Request token is missing or invalid."}, 403)
                 return
             try:
-                payload = self._payload()
+                allow_empty = self.path in {"/api/stop", "/api/reset"}
+                payload = self._payload(allow_empty=allow_empty)
                 if self.path == "/api/search":
                     products = controller.search(
                         str(payload.get("base_url", "")),
@@ -1752,8 +1987,9 @@ def main() -> int:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping worker manager.")
-        controller.stop()
+        controller.shutdown()
     finally:
+        controller.shutdown()
         server.server_close()
     return 0
 

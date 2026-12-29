@@ -84,10 +84,18 @@ search to check categories or SKUs. If a browser action fails, the error
 identifies the SKU and the form step where Selenium stopped.
 The scraper fetches the long description through SkyBuy's product-description
 API using the product code and the header required by SkyBuy's current frontend.
-The full description is copied into CN2BD and verified when SkyBuy provides it.
+The source HTML is sanitized and copied into CN2BD's rich-text description
+field, then verified against its text, images, links, and meaningful rich
+structure. Harmless editor-added wrappers and style normalization are tolerated;
+missing description content is still treated as a product failure. Plain text
+descriptions are also supported.
 If the source description or a product detail page is unavailable, the worker
 warns, leaves only that field blank, and continues with the remaining available
 product data; an optional missing field does not stop the upload queue.
+SkyBuy image-only description templates are detected separately from readable
+text. Their images are retained both in the rich description and the product
+image list. Scripts, unsafe links, event-handler attributes, and unsafe style
+values are removed before the rich description is inserted.
 Rows missing CN2BD-required product values are reported and skipped individually,
 so later valid products in the same queue are still attempted.
 The scraper merges listing and detail-page images, collects product-page
@@ -107,6 +115,8 @@ can be recovered. Partial failures produce a nonzero worker result while
 retaining per-product outcomes for retry. A stale element response during
 submission is not blindly retried, since CN2BD may already have saved the
 product; the worker checks for a redirect or success notification instead.
+Product images are uploaded sequentially, with CN2BD's per-file completion
+notification confirmed before the next image or product form is submitted.
 Cancellation finishes the current product before stopping.
 
 ## Worker manager interface
@@ -144,23 +154,31 @@ output shows the path to the saved error log.
 
 ## Native desktop manager
 
-For a desktop window instead of a browser page, install the listed Python
-dependencies and run:
+For the native desktop window, install the Python dependencies and Tk support
+for the Python version used to create `.venv`, then run:
 
 ```bash
+sudo apt install python3.14-tk
+.venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python worker_desktop.py
 ```
 
-The native Qt manager puts source/destination URLs and optional sign-in details
-in the top bar, with workflow, settings, and activity/error pages in a side
-navigation. The workflow uses full-width tabs for SkyBuy results, fetched
-products, and the upload queue. Each table has its own filter and pagination,
-and changing tabs preserves its selection. A compact summary keeps processed,
-uploaded, failed, and queued counts visible. **Reset tables** clears the
-current tables without deleting live output.
-Thumbnails, price, MOQ, and image/specification/variant counts remain visible.
-Fetch/create limits are enforced by the shared worker controller. Failures are
-recorded in the same persistent `worker_errors.log`.
+On Linux, install the Tk package matching the Python interpreter used by the
+virtual environment (for example, `python3.14-tk` for Python 3.14). Windows and
+macOS Python installers normally include Tk support. The desktop uses
+Tkinter with ttkbootstrap's Flatly theme and Pillow for product thumbnails.
+Its aligned top connection bar keeps source/destination URLs, keyword, and
+optional credentials together; the sidebar separates Workflow, Settings, and
+Activity & errors. The workflow gives results, fetched products, and the upload
+queue distinct tabs with consistent filters, selection controls, and visible
+product metadata. Fetch/create limits, SKU generation settings, live progress,
+and per-product upload outcomes remain available.
+
+The desktop delegates search, fetch, upload, cancellation, progress, and
+persistent error logging to the same `WorkerController` used by the local web
+manager. Search runs off the UI thread, so the window remains responsive.
+Failed or pending products remain queued for retry. **Reset tables** clears
+workflow tables without deleting live output.
 
 The desktop Settings page includes the SKU matrix. Its format is
 `SHOP-CCCBBBPPPVVV` (for example `SKY-001002019043`): a

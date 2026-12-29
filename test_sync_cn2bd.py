@@ -110,7 +110,34 @@ class SyncTests(unittest.TestCase):
         with self.assertRaisesRegex(sync_cn2bd.SyncError, "inside the CN2BD table"):
             sync_cn2bd._find_table_search(driver, By)
         self.assertTrue(driver.selectors)
-        self.assertTrue(all(selector.startswith(".fi-ta ") for selector in driver.selectors))
+        self.assertTrue(
+            all(
+                selector.startswith(".fi-ta ")
+                or selector.startswith("main ")
+                or selector.startswith("[role='search']")
+                or selector == "input[type='search']"
+                or selector.startswith(".fi-ta input")
+                for selector in driver.selectors
+            )
+        )
+
+    def test_category_creation_accepts_cn2bd_generic_name_label(self) -> None:
+        parts = (object(), By, object(), object(), TimeoutError, object(), object())
+        driver = type(
+            "FakeDriver",
+            (),
+            {"get": lambda self, url: setattr(self, "current_url", url)},
+        )()
+        with (
+            patch("sync_cn2bd._set_field", return_value=True) as set_field,
+            patch("sync_cn2bd._submit_form"),
+        ):
+            sync_cn2bd._create_category(driver, "Shoes", None, parts)
+
+        self.assertEqual(
+            set_field.call_args_list[0].args[1],
+            ("Category Name", "Name"),
+        )
 
     def test_table_search_uses_single_unlabeled_visible_text_input(self) -> None:
         class FakeSearch:
@@ -663,6 +690,32 @@ class SyncTests(unittest.TestCase):
                     expected_parent="Women's shoes",
                 )
 
+    def test_table_search_accepts_generic_livewire_search_input(self) -> None:
+        class FakeSearch:
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def get_attribute(self, _name):
+                return None
+
+        search = FakeSearch()
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "find_elements": lambda self, _by, selector: (
+                    [search] if "wire" in selector else []
+                )
+            },
+        )()
+
+        found = sync_cn2bd._find_table_search(driver, By)
+
+        self.assertIs(found, search)
+
     def test_unique_existing_category_is_reused_if_parent_column_is_missing(self) -> None:
         class FakeCell:
             text = "Shoes"
@@ -867,8 +920,89 @@ class SyncTests(unittest.TestCase):
 
         self.assertEqual(
             values["form.description"],
-            "Full first paragraph. Full second paragraph.",
+            "<p>Full first paragraph.</p><p>Full second paragraph.</p>",
         )
+
+    def test_image_only_rich_description_is_preserved_for_cn2bd(self) -> None:
+        row = {
+            "Product Name": "Runner",
+            "Short Description": "",
+            "Description": "",
+            "Description HTML": (
+                '<div><img src="https://cbu01.alicdn.com/detail.jpg" '
+                'style="display:block;width:100%;height:auto"></div>'
+            ),
+            "SKU": "PRD-123",
+            "Barcode": "",
+            "GTIN": "",
+            "Brand": "",
+            "Slug": "runner",
+            "Price": "100",
+            "Original Price": "",
+            "Stock Quantity": "",
+            "MOQ": "",
+            "Weight": "",
+            "SEO Title": "",
+            "SEO Description": "",
+            "Specifications": "{}",
+            "Source Data": "{}",
+            "Seller Badges": "[]",
+        }
+
+        values = sync_cn2bd.product_form_values(row)
+
+        self.assertEqual(
+            values["form.description"],
+            '<div><img src="https://cbu01.alicdn.com/detail.jpg" '
+            'style="display:block;width:100%;height:auto"></div>',
+        )
+
+    def test_description_html_is_inserted_into_rich_editor(self) -> None:
+        class FakeControl:
+            tag_name = "div"
+            html = ""
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def get_attribute(self, name):
+                return "true" if name == "contenteditable" else None
+
+        control = FakeControl()
+        scripts = []
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "find_elements": lambda self, _by, _selector: [control],
+                "execute_script": lambda self, script, element, *args: (
+                    scripts.append(script),
+                    setattr(element, "html", args[0])
+                    if "commands.setContent(content, true)" in script
+                    else element.html,
+                )[1],
+            },
+        )()
+        description = (
+            '<p>Product details</p>'
+            '<img src="https://cbu01.alicdn.com/detail.jpg">'
+        )
+
+        sync_cn2bd._set_description_field(
+            driver,
+            description,
+            By,
+            object(),
+            object(),
+            TimeoutError,
+            required=True,
+        )
+
+        self.assertEqual(control.html, description)
+        self.assertIn("commands.setContent(content, true)", scripts[0])
 
     def test_description_verification_rejects_truncated_text(self) -> None:
         class FakeControl:
@@ -894,6 +1028,104 @@ class SyncTests(unittest.TestCase):
             sync_cn2bd._verify_description_field(
                 driver, "Short text that was truncated", By
             )
+
+    def test_description_verification_accepts_editor_wrapper_normalization(self) -> None:
+        class FakeControl:
+            tag_name = "div"
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def get_attribute(self, name):
+                return "true" if name == "contenteditable" else None
+
+        control = FakeControl()
+        expected = (
+            '<div style="width:100%"><img '
+            'src="https://cbu01.alicdn.com/detail.jpg"></div>'
+        )
+        actual = (
+            '<p><img src="https://cbu01.alicdn.com/detail.jpg"></p>'
+        )
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "find_elements": lambda self, _by, _selector: [control],
+                "execute_script": lambda self, _script, _control: actual,
+            },
+        )()
+
+        sync_cn2bd._verify_description_field(driver, expected, By)
+
+    def test_description_verification_ignores_empty_editor_linebreaks(self) -> None:
+        class FakeControl:
+            tag_name = "div"
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def get_attribute(self, name):
+                return "true" if name == "contenteditable" else None
+
+        control = FakeControl()
+        image_urls = [
+            f"https://cbu01.alicdn.com/detail-{index}.jpg"
+            for index in range(1, 4)
+        ]
+        expected = "<div>" + "<br>".join(
+            f'<img src="{url}">' for url in image_urls
+        ) + "</div>"
+        actual = "<div>" + "".join(
+            f'<img src="{url}">' for url in image_urls
+        ) + "</div>"
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "find_elements": lambda self, _by, _selector: [control],
+                "execute_script": lambda self, _script, _control: actual,
+            },
+        )()
+
+        sync_cn2bd._verify_description_field(driver, expected, By)
+
+    def test_description_verification_rejects_missing_rich_content_images(self) -> None:
+        class FakeControl:
+            tag_name = "div"
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def get_attribute(self, name):
+                return "true" if name == "contenteditable" else None
+
+        control = FakeControl()
+        expected = (
+            '<p><img src="https://cbu01.alicdn.com/first.jpg">'
+            '<img src="https://cbu01.alicdn.com/second.jpg"></p>'
+        )
+        actual = '<p><img src="https://cbu01.alicdn.com/first.jpg"></p>'
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "find_elements": lambda self, _by, _selector: [control],
+                "execute_script": lambda self, _script, _control: actual,
+            },
+        )()
+
+        with self.assertRaisesRegex(sync_cn2bd.SyncError, "images 1/2"):
+            sync_cn2bd._verify_description_field(driver, expected, By)
 
     def test_sync_continues_after_a_product_failure_and_logs_it(self) -> None:
         created = []
@@ -1857,6 +2089,8 @@ class SyncTests(unittest.TestCase):
 
     def test_image_upload_reacquires_replaced_file_inputs(self) -> None:
         uploaded = []
+        notifications = []
+        wait_calls = []
         input_version = [0]
         web_driver_error = type("FakeWebDriverException", (Exception,), {})
         stale_element_error = type(
@@ -1871,6 +2105,16 @@ class SyncTests(unittest.TestCase):
                 if self.version != input_version[0]:
                     raise stale_element_error("file input was replaced")
                 uploaded.append(path)
+                notifications.append(
+                    type(
+                        "FakeNotification",
+                        (),
+                        {
+                            "text": f"{Path(path).name} Upload complete",
+                            "is_displayed": lambda self: True,
+                        },
+                    )()
+                )
                 input_version[0] += 1
 
         class FakeSwitch:
@@ -1913,7 +2157,23 @@ class SyncTests(unittest.TestCase):
             def find_elements(self, by, selector):
                 if by == By.ID and selector in switches:
                     return [switches[selector]]
+                if (
+                    by == By.CSS_SELECTOR
+                    and selector == "[role='alert'], .fi-no-notification"
+                ):
+                    return notifications
                 return []
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                wait_calls.append(True)
+                result = condition(FakeDriver())
+                if not result:
+                    raise TimeoutError("condition not met")
+                return result
 
         image_urls = [
             f"https://images.example/{index}.jpg"
@@ -1944,7 +2204,7 @@ class SyncTests(unittest.TestCase):
                 Path("/tmp"),
                 web_driver_error,
                 stale_element_error,
-                object(),
+                FakeWait,
                 TimeoutError,
             )
 
@@ -1952,9 +2212,37 @@ class SyncTests(unittest.TestCase):
             uploaded,
             [f"image{index}.jpg" for index in range(image_count)],
         )
+        self.assertEqual(len(wait_calls), image_count)
+        self.assertEqual(len(notifications), image_count)
         self.assertGreaterEqual(
             container.file_input_queries, image_count + 1
         )
+
+    def test_image_upload_fails_before_submit_without_completion_confirmation(self) -> None:
+        class FakeDriver:
+            def find_elements(self, _by, _selector):
+                return []
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                if not condition(FakeDriver()):
+                    raise TimeoutError("condition not met")
+
+        with self.assertRaisesRegex(
+            sync_cn2bd.SyncError,
+            "did not confirm upload of 'product-image-1.jpg'",
+        ):
+            sync_cn2bd._wait_for_image_upload(
+                FakeDriver(),
+                "product-image-1.jpg",
+                By,
+                FakeWait,
+                TimeoutError,
+                type("Stale", (Exception,), {}),
+            )
 
     def test_missing_product_name_does_not_discard_other_products(self) -> None:
         with (
@@ -2100,6 +2388,224 @@ class SyncTests(unittest.TestCase):
             with self.assertRaisesRegex(sync_cn2bd.SyncError, "Refusing to overwrite"):
                 sync_cn2bd.export_rows([], output)
             self.assertEqual(output.read_text(encoding="utf-8"), "existing")
+
+    def test_set_description_field_sanitizes_html_and_fails_closed_without_editor(self) -> None:
+        class FakeControl:
+            tag_name = "div"
+            html = ""
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def get_attribute(self, name):
+                return "true" if name == "contenteditable" else None
+
+        control = FakeControl()
+        captured = []
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "find_elements": lambda self, _by, _selector: [control],
+                "execute_script": lambda self, script, element, *args: (
+                    captured.append((script, args[0] if args else None)),
+                    False,
+                )[1],
+            },
+        )()
+        with self.assertRaisesRegex(
+            sync_cn2bd.SyncError, "supported rich-text editor API"
+        ):
+            sync_cn2bd._set_description_field(
+                driver,
+                '<p>Hello</p><script>alert(1)</script>',
+                By,
+                object(),
+                object(),
+                TimeoutError,
+                required=True,
+            )
+        self.assertTrue(captured)
+        self.assertNotIn("<script", captured[0][1])
+        self.assertNotIn("innerHTML-fallback", captured[0][0])
+
+    def test_validate_image_url_and_magic_bytes(self) -> None:
+        with self.assertRaisesRegex(sync_cn2bd.SyncError, "disallowed URL"):
+            sync_cn2bd._validate_image_url(
+                "https://user:pass@images.example/a.jpg", redirect=True
+            )
+        with self.assertRaisesRegex(sync_cn2bd.SyncError, "disallowed URL"):
+            sync_cn2bd._validate_image_url(
+                "https://images.example:8443/a.jpg", redirect=True
+            )
+        self.assertTrue(
+            sync_cn2bd._has_valid_image_signature(
+                b"\x89PNG\r\n\x1a\nxxxx", "image/png"
+            )
+        )
+        self.assertFalse(
+            sync_cn2bd._has_valid_image_signature(
+                b"<html>not an image</html>", "image/png"
+            )
+        )
+
+    def test_search_index_fails_on_login_redirect_and_timeout(self) -> None:
+        class FakeDriver:
+            current_url = "https://cn2bd.com/owner/login"
+
+            def get(self, _url):
+                pass
+
+            def find_elements(self, _by, _selector):
+                return []
+
+        with self.assertRaisesRegex(sync_cn2bd.SyncError, "session expired"):
+            sync_cn2bd._search_index(
+                FakeDriver(),
+                "https://cn2bd.com/owner/categories",
+                "Shoes",
+                By,
+                type("Stale", (Exception,), {}),
+                type("Wait", (), {"__init__": lambda self, d, t: None, "until": lambda self, c: None}),
+                TimeoutError,
+            )
+
+        class FakeSearch:
+            def send_keys(self, *_keys):
+                pass
+
+            def get_attribute(self, name):
+                return "Shoes" if name == "value" else ""
+
+        class TimeoutDriver:
+            current_url = "https://cn2bd.com/owner/categories"
+
+            def get(self, _url):
+                pass
+
+            def find_elements(self, _by, _selector):
+                return []
+
+        class TimeoutWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, _condition):
+                raise TimeoutError("timed out")
+
+        with (
+            patch("sync_cn2bd._fill_table_search", return_value=FakeSearch()),
+            patch("sync_cn2bd._find_table_search", return_value=FakeSearch()),
+            self.assertRaisesRegex(sync_cn2bd.SyncError, "refusing to assume it is missing"),
+        ):
+            sync_cn2bd._search_index(
+                TimeoutDriver(),
+                "https://cn2bd.com/owner/categories",
+                "Shoes",
+                By,
+                type("Stale", (Exception,), {}),
+                TimeoutWait,
+                TimeoutError,
+            )
+
+    def test_submit_form_treats_edit_redirect_after_stale_as_success(self) -> None:
+        stale_error = type("Stale", (Exception,), {})
+        timeout_error = type("Timeout", (Exception,), {})
+
+        class FakeButton:
+            text = "Create"
+
+            def is_displayed(self):
+                return True
+
+            def click(self):
+                driver.current_url = "https://cn2bd.com/owner/products/999/edit"
+
+        class FakeDriver:
+            current_url = "https://cn2bd.com/owner/products/create"
+
+            def find_elements(self, by, selector):
+                if by == By.TAG_NAME and selector == "button":
+                    return [FakeButton()]
+                return []
+
+        class FakeWait:
+            def __init__(self, _d, _t):
+                pass
+
+            def until(self, _cond):
+                raise stale_error("re-rendered")
+
+        driver = FakeDriver()
+        sync_cn2bd._submit_form(driver, By, FakeWait, timeout_error, stale_error)
+
+    def test_append_error_log_sets_private_mode_and_rotates(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log_path = Path(directory) / "worker_errors.log"
+            log_path.write_bytes(b"x" * 16)
+            with (
+                patch.object(sync_cn2bd, "ERROR_LOG_PATH", log_path),
+                patch.object(sync_cn2bd, "MAX_ERROR_LOG_BYTES", 10),
+            ):
+                sync_cn2bd.append_error_log("Test rotation", ["detail"])
+            backup = Path(directory) / "worker_errors.log.1"
+            self.assertTrue(backup.exists())
+            self.assertEqual(log_path.stat().st_mode & 0o777, 0o600)
+
+    def test_wait_for_image_upload_waits_for_filepond_pending_item(self) -> None:
+        class FakeItem:
+            def __init__(self, text, displayed=True):
+                self.text = text
+                self._displayed = displayed
+
+            def is_displayed(self):
+                return self._displayed
+
+        pending = [FakeItem("uploading")]
+
+        class FakeDriver:
+            def find_elements(self, by, selector):
+                if selector == "[role='alert'], .fi-no-notification":
+                    return [FakeItem("product-image-1.jpg Upload complete")]
+                if "processing-queued" in selector:
+                    return pending
+                if "processing-error" in selector:
+                    return []
+                return []
+
+        class FakeWait:
+            def __init__(self, _d, _t):
+                pass
+
+            def until(self, cond):
+                if cond(FakeDriver()):
+                    return True
+                raise TimeoutError("still pending")
+
+        with self.assertRaisesRegex(sync_cn2bd.SyncError, "did not confirm upload"):
+            sync_cn2bd._wait_for_image_upload(
+                FakeDriver(),
+                "product-image-1.jpg",
+                By,
+                FakeWait,
+                TimeoutError,
+                type("Stale", (Exception,), {}),
+            )
+
+    def test_second_ctrl_c_restores_default_handler_and_raises(self) -> None:
+        sync_cn2bd._CANCEL_REQUESTED.clear()
+        try:
+            sync_cn2bd._request_cancel(2, None)
+            self.assertTrue(sync_cn2bd._CANCEL_REQUESTED.is_set())
+            with patch("sync_cn2bd.signal.signal") as mock_signal:
+                with self.assertRaises(KeyboardInterrupt):
+                    sync_cn2bd._request_cancel(2, None)
+            mock_signal.assert_called_once()
+        finally:
+            sync_cn2bd._CANCEL_REQUESTED.clear()
 
 
 if __name__ == "__main__":
