@@ -1,0 +1,4 @@
+.env
+/worker_errors.log
+/worker_debug.log
+/worker_success.log

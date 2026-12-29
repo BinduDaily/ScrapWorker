@@ -56,7 +56,6 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(
             json.loads(rows[0]["Images"]),
             [
-                "https://images.example/main.jpg",
                 "https://images.example/side.jpg",
                 "https://images.example/detail.jpg",
             ],
@@ -1259,7 +1258,11 @@ class SyncTests(unittest.TestCase):
                 driver, {"SKU": "PRD-123"}, "Shoes", 20, parts
             )
 
-        self.assertEqual(set_field.call_count, len(values))
+        self.assertEqual(set_field.call_count, len(values) - 1)
+        self.assertNotIn(
+            "form.description",
+            [call.args[1] for call in set_field.call_args_list],
+        )
         submit.assert_called_once()
 
     def test_submit_continues_confirmation_after_stale_click_and_redirect(self) -> None:
@@ -1977,7 +1980,8 @@ class SyncTests(unittest.TestCase):
 
         self.assertIs(result, container)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(events[1], "click")
+        self.assertEqual(events[1][1], "arguments[0].click(); return true;")
+        self.assertEqual(events[2], "click")
         self.assertIs(driver.assert_element, button)
         self.assertIn("block: 'center'", events[0][1])
 
@@ -2606,6 +2610,351 @@ class SyncTests(unittest.TestCase):
             mock_signal.assert_called_once()
         finally:
             sync_cn2bd._CANCEL_REQUESTED.clear()
+
+    def test_rich_editor_resolver_supports_filament_v4_get_editor_and_state_sync(self) -> None:
+        self.assertIn("_x_dataStack", sync_cn2bd._RICH_EDITOR_RESOLVER_JS)
+        self.assertIn("data.getEditor", sync_cn2bd._RICH_EDITOR_RESOLVER_JS)
+        self.assertIn("data.$getEditor", sync_cn2bd._RICH_EDITOR_RESOLVER_JS)
+
+        class FakeControl:
+            tag_name = "div"
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def get_attribute(self, name):
+                return "true" if name == "contenteditable" else ""
+
+        html = '<p><img src="https://cbu01.alicdn.com/a.jpg"></p>'
+        observations = iter(
+            [
+                {"html": html, "stateSynced": False},
+                {"html": html, "stateSynced": True},
+            ]
+        )
+
+        class FakeDriver:
+            def find_elements(self, _by, _value):
+                return [FakeControl()]
+
+            def execute_script(self, _script, *_args):
+                return next(observations)
+
+        class PollingWait:
+            def __init__(self, _d, _t):
+                pass
+
+            def until(self, cond):
+                if cond(FakeDriver()):
+                    return True
+                raise TimeoutError("state not synced")
+
+        sync_cn2bd._verify_description_field(
+            FakeDriver(), html, By, PollingWait, TimeoutError
+        )
+
+    def test_category_dropdown_scopes_to_aria_controls_panel_and_uses_text_content(self) -> None:
+        events = []
+
+        class FakeOption:
+            text = ""
+
+            def is_displayed(self):
+                return True
+
+            def get_attribute(self, name):
+                return "Office shoes" if name == "textContent" else None
+
+            def click(self):
+                events.append("select")
+
+        class FakePanel:
+            def find_elements(self, _by, selector):
+                events.append(f"panel:{selector}")
+                if "role='option'" in selector:
+                    return [FakeOption()]
+                return []
+
+        class FakeTrigger:
+            tag_name = "button"
+            expanded = "false"
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def get_attribute(self, name):
+                if name == "aria-controls":
+                    return "fi-select-panel-1"
+                if name == "aria-expanded":
+                    return self.expanded
+                if name == "role":
+                    return "combobox"
+                return None
+
+            def click(self):
+                self.expanded = "true"
+                events.append("open")
+
+            def find_elements(self, _by, _value):
+                return []
+
+        class FakeDriver:
+            def find_elements(self, by, value):
+                if by == By.ID and value == "form.category_id":
+                    return [FakeTrigger()]
+                if by == By.ID and value == "fi-select-panel-1":
+                    return [FakePanel()]
+                return []
+
+            def execute_script(self, script, *_args):
+                if "scrollIntoView" in script:
+                    events.append("scroll")
+                return None
+
+        sync_cn2bd._select_id_option(
+            FakeDriver(),
+            "form.category_id",
+            "Office shoes",
+            By,
+            object,
+        )
+        self.assertIn("open", events)
+        self.assertIn("select", events)
+        self.assertTrue(any(e.startswith("panel:") for e in events))
+
+    def test_resize_repeater_retries_when_livewire_resets_row_count(self) -> None:
+        counts = iter([2, 1, 1, 2, 2, 3, 3])
+
+        class FakeButton:
+            text = "Add to images"
+
+            def is_displayed(self):
+                return True
+
+            def click(self):
+                pass
+
+        class FakeContainer:
+            def find_elements(self, _by, selector):
+                if selector == "button":
+                    return [FakeButton()]
+                if selector == "input[type='file']":
+                    return [object()] * next(counts, 3)
+                return []
+
+        class FakeDriver:
+            current_url = "https://cn2bd.com/owner/products/create"
+
+            def find_elements(self, _by, _value):
+                return [FakeContainer()]
+
+            def execute_script(self, *_args):
+                return None
+
+        wait_calls = 0
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, _cond):
+                nonlocal wait_calls
+                wait_calls += 1
+                if wait_calls == 1:
+                    raise TimeoutError("livewire morph reset")
+                return True
+
+        with patch("sync_cn2bd.time.sleep"):
+            sync_cn2bd._resize_repeater(
+                FakeDriver(),
+                "form.product-images::data::section",
+                "input[type='file']",
+                3,
+                "Add to images",
+                By,
+                FakeWait,
+                TimeoutError,
+            )
+        self.assertGreaterEqual(wait_calls, 2)
+
+    def test_search_index_waits_past_transient_table_change_before_unverified(self) -> None:
+        class FakeSearch:
+            def get_attribute(self, name):
+                if name == "wire:model.live.debounce.500ms":
+                    return "tableSearch"
+                return "SKY-999" if name == "value" else ""
+
+            def send_keys(self, *_keys):
+                pass
+
+        class FakeCell:
+            def __init__(self, text):
+                self.text = text
+
+        class FakeRow:
+            def __init__(self, text):
+                self._text = text
+
+            def find_elements(self, _by, _tag):
+                return [FakeCell(self._text)]
+
+        class FakeTable:
+            def __init__(self, text):
+                self.text = text
+
+        polls = 0
+
+        class FakeDriver:
+            current_url = "https://cn2bd.com/owner/products"
+
+            def get(self, _url):
+                pass
+
+            def find_elements(self, _by, selector):
+                nonlocal polls
+                if selector == "table":
+                    return [FakeTable("initial" if polls == 0 else "updating")]
+                if selector == "table tbody tr":
+                    return [FakeRow("SKY-999" if polls >= 2 else "OLD-SKU")]
+                return []
+
+            def find_element(self, _by, _tag):
+                return FakeTable("body")
+
+        class PollingWait:
+            def __init__(self, _d, _t):
+                pass
+
+            def until(self, cond):
+                nonlocal polls
+                for _ in range(4):
+                    polls += 1
+                    res = cond(FakeDriver())
+                    if res:
+                        return res
+                raise TimeoutError("timed out")
+
+        with patch("sync_cn2bd._fill_table_search", return_value=FakeSearch()):
+            found = sync_cn2bd._search_index(
+                FakeDriver(),
+                "https://cn2bd.com/owner/products",
+                "SKY-999",
+                By,
+                type("Stale", (Exception,), {}),
+                PollingWait,
+                TimeoutError,
+            )
+        self.assertTrue(found)
+
+    def test_seller_spec_pairs_and_bundle_price_rows(self) -> None:
+        row = {
+            "Seller ID": "V-99",
+            "Seller Name": "Shoe Factory",
+            "Seller Info": json.dumps(
+                {
+                    "id": "V-99",
+                    "store_name": "Shoe Factory",
+                    "level": 4.9,
+                    "item_score": 4.8,
+                    "delivery_score": 4.2,
+                    "service_score": 4.5,
+                }
+            ),
+            "Bundle Prices": json.dumps(
+                [
+                    {"min_qty": 1, "max_qty": "499", "unit_price": "315"},
+                    {"min_qty": 500, "max_qty": "", "unit_price": "291"},
+                ]
+            ),
+        }
+        pairs = dict(sync_cn2bd._seller_spec_pairs(row))
+        self.assertEqual(pairs["Seller ID"], "V-99")
+        self.assertEqual(pairs["Seller Store"], "Shoe Factory")
+        self.assertEqual(pairs["Seller Level"], "4.9")
+        tiers = sync_cn2bd._bundle_price_rows(row)
+        self.assertEqual(
+            tiers,
+            [
+                {
+                    "min_qty": "1",
+                    "max_qty": "499",
+                    "unit_price_bdt": "315.00",
+                    "customer_classification": "retail",
+                },
+                {
+                    "min_qty": "500",
+                    "max_qty": "",
+                    "unit_price_bdt": "291.00",
+                    "customer_classification": "wholesale",
+                },
+            ],
+        )
+
+    def test_fill_bundle_prices_populates_cn2bd_price_tiers(self) -> None:
+        filled: dict[str, str] = {}
+        selected_cls: list[str] = []
+
+        class FakeInput:
+            def __init__(self, field_id):
+                self.field_id = field_id
+
+            def get_attribute(self, name):
+                return self.field_id if name == "id" else ""
+
+            def click(self):
+                pass
+
+            def clear(self):
+                pass
+
+            def send_keys(self, value):
+                filled[self.field_id] = value
+
+        class FakeContainer:
+            def find_elements(self, _by, _selector):
+                return [
+                    FakeInput("form.prices.r1.min_qty"),
+                    FakeInput("form.prices.r2.min_qty"),
+                ]
+
+        class FakeDriver:
+            def find_elements(self, by, value):
+                if by == By.ID:
+                    return [FakeInput(value)]
+                return []
+
+        class FakeSelect:
+            def __init__(self, _el):
+                pass
+
+            def select_by_value(self, value):
+                selected_cls.append(value)
+
+        row = {
+            "Bundle Prices": json.dumps(
+                [
+                    {"min_qty": 1, "max_qty": "499", "unit_price": "315"},
+                    {"min_qty": 500, "max_qty": "", "unit_price": "291"},
+                ]
+            )
+        }
+        with patch("sync_cn2bd._resize_repeater", return_value=FakeContainer()):
+            sync_cn2bd._fill_bundle_prices(
+                FakeDriver(), row, By, FakeSelect, object, TimeoutError
+            )
+        self.assertEqual(filled["form.prices.r1.min_qty"], "1")
+        self.assertEqual(filled["form.prices.r1.max_qty"], "499")
+        self.assertEqual(filled["form.prices.r1.unit_price_bdt"], "315.00")
+        self.assertEqual(filled["form.prices.r2.min_qty"], "500")
+        self.assertEqual(filled["form.prices.r2.unit_price_bdt"], "291.00")
+        self.assertNotIn("form.prices.r2.max_qty", filled)
+        self.assertEqual(selected_cls, ["retail", "wholesale"])
 
 
 if __name__ == "__main__":

@@ -93,6 +93,11 @@ HEADERS = (
     "Page Price",
     "Page Metadata",
     "Source Data",
+    "Seller ID",
+    "Seller Name",
+    "Seller Info",
+    "Bundle Prices",
+    "Description Images",
 )
 RETRIES = 3
 SITE_URL = "https://skybuybd.com"
@@ -431,27 +436,30 @@ def parse_product_page(
 
     images: list[str] = []
     if product_data:
-        images.extend(
-            _image_urls(
-                product_data.get("images"),
-                product_data.get("thumbnail"),
-                [
-                    item.get("image")
-                    for item in product_data.get("variation_items", [])
-                    if isinstance(item, dict)
-                ],
+        gallery_sources: list[Any] = [product_data.get("images")]
+        thumbnail = product_data.get("thumbnail")
+        if isinstance(thumbnail, dict):
+            large_thumb = first_present(
+                thumbnail.get("large"),
+                thumbnail.get("url"),
+                thumbnail.get("src"),
             )
+            if large_thumb:
+                gallery_sources.append(large_thumb)
+        elif isinstance(thumbnail, str) and thumbnail:
+            gallery_sources.append(thumbnail)
+        images.extend(_image_urls(*gallery_sources))
+    if not images:
+        image_section = next(
+            (node for node in nodes if "imageSection" in classes(node)), None
         )
-    image_section = next(
-        (node for node in nodes if "imageSection" in classes(node)), None
-    )
-    if image_section:
-        for node in image_section.descendants():
-            if node.tag == "img":
-                raw_image = node.attrs.get("src") or node.attrs.get("data-src")
-                image = _safe_public_url(raw_image) if raw_image else ""
-                if image and image not in images:
-                    images.append(image)
+        if image_section:
+            for node in image_section.descendants():
+                if node.tag == "img":
+                    raw_image = node.attrs.get("src") or node.attrs.get("data-src")
+                    image = _safe_public_url(raw_image) if raw_image else ""
+                    if image and image not in images:
+                        images.append(image)
 
     specifications = dict((product_data or {}).get("specifications") or {})
     for row in nodes:
@@ -711,7 +719,7 @@ def fetch_product_details(
                         )
                     else:
                         if description_markup:
-                            description, images = parse_description_markup(
+                            description, description_images = parse_description_markup(
                                 description_markup
                             )
                             details["description"] = (
@@ -720,11 +728,9 @@ def fetch_product_details(
                             details["description_html"] = sanitize_description_html(
                                 description_markup
                             )
-                            details["images"].extend(
-                                image
-                                for image in images
-                                if image not in details["images"]
-                            )
+                            details["description_images"] = description_images
+                            if not details.get("images"):
+                                details["images"] = list(description_images)
             return details
         except urllib.error.HTTPError as error:
             headers = error.headers
@@ -780,10 +786,15 @@ def fetch_description_html(product_id: str, timeout: float) -> str:
             payload = json.loads(body.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ScrapeError("SkyBuy returned an unexpected description response.")
-            return _extract_description_payload(payload)
+            extracted = _extract_description_payload(payload)
+            if not extracted and product_id.isdigit():
+                return fetch_description_html(f"abb-{product_id}", timeout)
+            return extracted
         except urllib.error.HTTPError as error:
             headers = error.headers
             if error.code == 404:
+                if product_id.isdigit():
+                    return fetch_description_html(f"abb-{product_id}", timeout)
                 return ""
             if error.code not in (429, 500, 502, 503, 504) or attempt == RETRIES - 1:
                 raise ScrapeError(
@@ -1090,6 +1101,76 @@ def make_slug(title: str, code: str) -> str:
     return slug or f"item-{code}"
 
 
+def _extract_seller_info(product: dict[str, Any]) -> dict[str, Any]:
+    """Extract normalized seller/vendor details from SkyBuy product_data."""
+    vendor = product.get("vendor")
+    if not isinstance(vendor, dict):
+        vendor = {}
+    meta = product.get("meta") if isinstance(product.get("meta"), dict) else {}
+    seller_id = value_text(first_present(vendor.get("id"), meta.get("vendor_id")))
+    store_name = value_text(first_present(vendor.get("store_name"), vendor.get("name")))
+    seller_name = value_text(first_present(vendor.get("name"), vendor.get("store_name")))
+    info: dict[str, Any] = {}
+    if seller_id:
+        info["id"] = seller_id
+    if seller_name:
+        info["name"] = seller_name
+    if store_name:
+        info["store_name"] = store_name
+    for key in ("level", "item_score", "delivery_score", "service_score"):
+        val = vendor.get(key)
+        if val not in (None, ""):
+            info[key] = val
+    return info
+
+
+def _extract_bundle_prices(product: dict[str, Any]) -> list[dict[str, Any]]:
+    """Convert SkyBuy quantity_ranges into sorted wholesale price tiers."""
+    raw_ranges = first_present(
+        product.get("quantity_ranges"),
+        product.get("bundle_prices"),
+        product.get("price_tiers"),
+    )
+    if not isinstance(raw_ranges, list):
+        return []
+    parsed: list[tuple[int, str]] = []
+    seen_min: set[int] = set()
+    for item in raw_ranges:
+        if not isinstance(item, dict):
+            continue
+        raw_min = first_present(item.get("minimum_qty"), item.get("min_qty"))
+        try:
+            min_qty = int(raw_min)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(raw_min, bool) or min_qty < 1 or min_qty in seen_min:
+            continue
+        raw_price = first_present(
+            item.get("sale_price"),
+            item.get("regular_price"),
+            item.get("unit_price"),
+            item.get("price"),
+        )
+        amount = _decimal_value(raw_price)
+        if amount is None or amount <= 0:
+            continue
+        seen_min.add(min_qty)
+        price_text = f"{amount:.2f}".rstrip("0").rstrip(".") if amount == amount.to_integral() else f"{amount:.2f}"
+        parsed.append((min_qty, price_text))
+    parsed.sort(key=lambda pair: pair[0])
+    tiers: list[dict[str, Any]] = []
+    for idx, (min_qty, unit_price) in enumerate(parsed):
+        max_qty = str(parsed[idx + 1][0] - 1) if idx + 1 < len(parsed) else ""
+        tiers.append(
+            {
+                "min_qty": min_qty,
+                "max_qty": max_qty,
+                "unit_price": unit_price,
+            }
+        )
+    return tiers
+
+
 def format_price(value: Any) -> str:
     """Format the API's price in the same style as the sample CSV."""
     amount = _decimal_value(value)
@@ -1133,13 +1214,25 @@ def product_to_row(
         )
         or ""
     )
-    images = _image_urls(
-        product.get("image"),
-        details.get("images"),
-        product.get("images"),
-        (metadata.get("og:image"),),
-    )
+    # Prefer product-page gallery images over the search-result thumbnail.
+    detail_images = _image_urls(details.get("images"))
+    if detail_images:
+        images = detail_images
+    else:
+        images = _image_urls(
+            product.get("images"),
+            product.get("image"),
+            (metadata.get("og:image"),),
+        )
     primary_image = str(images[0]) if images else str(product.get("image") or "")
+    seller_info = _extract_seller_info(product)
+    bundle_prices = _extract_bundle_prices(product)
+    description_images = _image_urls(details.get("description_images"))
+    spec_lookup = {
+        str(k).strip().casefold(): v
+        for k, v in specifications.items()
+        if v not in (None, "")
+    }
     category = first_present(
         category_override,
         product.get("category"),
@@ -1147,13 +1240,13 @@ def product_to_row(
         (product.get("meta") or {}).get("category_name")
         if isinstance(product.get("meta"), dict)
         else None,
-        specifications.get("Product category"),
+        spec_lookup.get("product category"),
         keyword,
     )
     brand = first_present(
         product.get("brand"),
         product.get("brandName"),
-        specifications.get("Brand"),
+        spec_lookup.get("brand"),
         brand_override,
     )
     stock = first_present(
@@ -1215,7 +1308,11 @@ def product_to_row(
         )
     )
     canonical_url = _safe_public_url(str(details.get("canonical_url") or ""))
+    if canonical_url.rstrip("/").endswith("/undefined"):
+        canonical_url = ""
     og_url = _safe_public_url(str(metadata.get("og:url") or ""))
+    if og_url.rstrip("/").endswith("/undefined"):
+        og_url = ""
     og_image = _safe_public_url(str(metadata.get("og:image") or ""))
     category_text = value_text(category)
     brand_text = value_text(brand)
@@ -1324,6 +1421,11 @@ def product_to_row(
             "Page Price": format_price(page_price),
             "Page Metadata": json_cell(metadata),
             "Source Data": json_cell(product),
+            "Seller ID": seller_info.get("id", ""),
+            "Seller Name": seller_info.get("name", "") or seller_info.get("store_name", ""),
+            "Seller Info": json_cell(seller_info) if seller_info else "",
+            "Bundle Prices": json_cell(bundle_prices) if bundle_prices else "",
+            "Description Images": json_cell(description_images) if description_images else "",
         }
     )
     return row

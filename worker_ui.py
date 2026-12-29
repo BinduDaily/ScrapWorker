@@ -38,6 +38,114 @@ _THUMBNAIL_SEMAPHORE = threading.BoundedSemaphore(THUMBNAIL_CONCURRENCY)
 HANDLER_SOCKET_TIMEOUT = 30
 MAX_UI_LOG_LINES = 5000
 
+ENV_PATH = ROOT / ".env"
+_ENV_FIELD_TO_KEY = {
+    "base_url": "skybuy_base_url",
+    "upload_url": "cn2bd_admin_url",
+    "keyword": "skybuy_keyword",
+    "username": "cn2bd_user_email",
+    "password": "cn2bd_user_password",
+}
+
+
+def _unquote_env_value(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        inner = value[1:-1]
+        if value[0] == '"':
+            return (
+                inner.replace('\\"', '"')
+                .replace("\\\\", "\\")
+            )
+        return inner
+    return value
+
+
+def _format_env_value(value: str) -> str:
+    if any(ch in value for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Environment values cannot contain newlines or null bytes.")
+    if value == "":
+        return ""
+    if any(ch.isspace() for ch in value) or any(ch in value for ch in ('#', '"', "'", "\\", "=")):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return value
+
+
+def load_env_config(path: Path | None = None) -> dict[str, str]:
+    """Read supported connection fields from .env; missing entries return ''."""
+    env_path = Path(path) if path is not None else ENV_PATH
+    raw_values: dict[str, str] = {}
+    if env_path.exists():
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            raw_values[key.strip()] = _unquote_env_value(value)
+    return {
+        field: raw_values.get(env_key, "")
+        for field, env_key in _ENV_FIELD_TO_KEY.items()
+    }
+
+
+def save_env_config(values: dict[str, str], path: Path | None = None) -> Path:
+    """Atomically save supported connection fields to .env with mode 0o600."""
+    env_path = Path(path) if path is not None else ENV_PATH
+    updates: dict[str, str] = {}
+    for field, env_key in _ENV_FIELD_TO_KEY.items():
+        if field in values:
+            raw = values[field]
+            if not isinstance(raw, str):
+                raise ValueError(f"{field} must be text.")
+            updates[env_key] = _format_env_value(raw)
+    if not updates:
+        raise ValueError("No configuration values supplied.")
+
+    existing_lines: list[str] = []
+    if env_path.exists():
+        existing_lines = env_path.read_text(encoding="utf-8").splitlines()
+
+    written_keys: set[str] = set()
+    new_lines: list[str] = []
+    for raw_line in existing_lines:
+        stripped = raw_line.strip()
+        candidate = stripped[7:].strip() if stripped.startswith("export ") else stripped
+        if stripped and not stripped.startswith("#") and "=" in candidate:
+            key = candidate.split("=", 1)[0].strip()
+            if key in updates:
+                new_lines.append(f"{key}={updates[key]}")
+                written_keys.add(key)
+                continue
+        new_lines.append(raw_line)
+    for key, formatted in updates.items():
+        if key not in written_keys:
+            new_lines.append(f"{key}={formatted}")
+
+    payload = ("\n".join(new_lines) + "\n").encode("utf-8")
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".env.", dir=str(env_path.parent))
+    try:
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, env_path)
+        os.chmod(env_path, 0o600)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return env_path
+
+
 PAGE = """<!doctype html>
 <html lang="en">
 <head>
@@ -241,13 +349,17 @@ PAGE = """<!doctype html>
       <input id="keyword" type="text" required value="sneakers">
     </label>
     <label>CN2BD email
-      <small>Optional; blank for manual login</small>
+      <small>Loaded from .env when set</small>
       <input id="username" type="text" autocomplete="off">
     </label>
     <label>CN2BD password
-      <small>Run only; never saved</small>
+      <small>Loaded from .env when set</small>
       <input id="password" type="password" autocomplete="off">
     </label>
+    <div class="action-buttons" style="grid-column: 1 / -1; justify-content: flex-end; margin-top: 2px;">
+      <button id="load-env" class="secondary" type="button">Load from .env</button>
+      <button id="save-env" class="secondary" type="button">Save to .env</button>
+    </div>
   </form>
   <section class="panel toolbar" aria-label="Workflow controls">
     <div class="action-group">
@@ -883,8 +995,6 @@ async function beginUpload(codes) {
         password: byId("password").value
       })
     });
-  byId("username").value = "";
-  byId("password").value = "";
   setActivePage("workspace");
   setActiveTab("queue");
   byId("logs-panel").open = true;
@@ -1088,8 +1198,42 @@ if (configBar && typeof ResizeObserver === "function") {
     }
   }).observe(configBar);
 }
+async function loadEnvConfig(showStatus = false) {
+  try {
+    const data = await requestJson("/api/env", {
+      headers: {"X-Worker-Token": TOKEN}
+    });
+    if (data.base_url) byId("base-url").value = data.base_url;
+    if (data.upload_url) byId("upload-url").value = data.upload_url;
+    if (data.keyword) byId("keyword").value = data.keyword;
+    byId("username").value = data.username || "";
+    byId("password").value = data.password || "";
+    if (showStatus) setMessage("Loaded configuration from .env.");
+  } catch (error) {
+    if (showStatus) setMessage(error.message);
+  }
+}
+async function saveEnvConfig() {
+  try {
+    await requestJson("/api/env", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Worker-Token": TOKEN},
+      body: JSON.stringify({
+        base_url: byId("base-url").value.trim(),
+        upload_url: byId("upload-url").value.trim(),
+        keyword: byId("keyword").value.trim(),
+        username: byId("username").value.trim(),
+        password: byId("password").value
+      })
+    });
+    setMessage("Saved configuration to .env.");
+  } catch (error) { setMessage(error.message); }
+}
+byId("load-env").addEventListener("click", () => loadEnvConfig(true));
+byId("save-env").addEventListener("click", saveEnvConfig);
 for (const type of Object.keys(views)) updateTableView(type);
 buttonState();
+loadEnvConfig(false);
 setInterval(refresh, 1000);
 refresh();
 </script>
@@ -1883,6 +2027,14 @@ def make_handler(controller: WorkerController, token: str):
                     self._json({"error": "Invalid log cursor."}, 400)
                     return
                 self._json({"logs": controller.logs_after(max(0, after))})
+            elif path.path == "/api/env":
+                if self.headers.get("X-Worker-Token") != token:
+                    self._json({"error": "Request token is missing or invalid."}, 403)
+                    return
+                try:
+                    self._json(load_env_config())
+                except (OSError, ValueError) as error:
+                    self._json({"error": str(error)}, 500)
             else:
                 self._json({"error": "Not found."}, 404)
 
@@ -1938,6 +2090,16 @@ def make_handler(controller: WorkerController, token: str):
                         password=password or None,
                     )
                     self._json({"pid": pid, "state": "running"}, 202)
+                elif self.path == "/api/env":
+                    values = {}
+                    for field in _ENV_FIELD_TO_KEY:
+                        if field in payload:
+                            val = payload[field]
+                            if not isinstance(val, str):
+                                raise ValueError(f"{field} must be text.")
+                            values[field] = val
+                    save_env_config(values)
+                    self._json({"saved": True, "config": load_env_config()})
                 elif self.path == "/api/stop":
                     self._json({"message": controller.stop()})
                 elif self.path == "/api/reset":

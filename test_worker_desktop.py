@@ -17,6 +17,18 @@ class WorkerDesktopTests(unittest.TestCase):
         )
         settings_patch.start()
         self.addCleanup(settings_patch.stop)
+        env_patch = patch(
+            "worker_ui.load_env_config",
+            return_value={
+                "base_url": "",
+                "upload_url": "",
+                "keyword": "",
+                "username": "",
+                "password": "",
+            },
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         self.controller = worker_ui.WorkerController()
         self.controller._state = "results"
         self.controller._results = [
@@ -153,11 +165,14 @@ class WorkerDesktopTests(unittest.TestCase):
             "101": {"code": "101", "title": "First", "upload_status": "failed"}
         }
         self.window._selected["queue"] = {"101"}
+        self.window.username.set("owner@example.com")
+        self.window.password.set("secret-pass")
         with patch.object(self.controller, "start_upload", return_value=1234):
             self.window._start_upload(["101"])
 
         self.assertEqual(self.window._upload_queue["101"]["upload_status"], "pending")
-        self.assertEqual(self.window.password.get(), "")
+        self.assertEqual(self.window.username.get(), "owner@example.com")
+        self.assertEqual(self.window.password.get(), "secret-pass")
 
     def test_terminal_failure_keeps_queue_entry_available_for_retry(self) -> None:
         self.controller._state = "failed"
@@ -266,6 +281,42 @@ class WorkerDesktopTests(unittest.TestCase):
 
         self.assertIsNotNone(self.window._poll_job)
         self.assertIn("callback blew up", self.window._message_text.get())
+
+    def test_load_and_save_env_config_round_trip(self) -> None:
+        loaded = {
+            "base_url": "https://skybuybd.com",
+            "upload_url": "https://cn2bd.com/owner",
+            "keyword": "boots",
+            "username": "user@example.com",
+            "password": "pw",
+        }
+        with patch("worker_ui.load_env_config", return_value=loaded):
+            self.window._load_env_config(show_message=True)
+        self.assertEqual(self.window.keyword.get(), "boots")
+        self.assertEqual(self.window.username.get(), "user@example.com")
+        self.assertEqual(self.window.password.get(), "pw")
+
+        with patch("worker_ui.save_env_config") as save_mock:
+            self.window._save_env_config()
+        save_mock.assert_called_once_with(loaded)
+        self.assertIn("Saved configuration to .env", self.window._message_text.get())
+
+    def test_load_env_config_clears_missing_credentials(self) -> None:
+        self.window.username.set("old@example.com")
+        self.window.password.set("oldpw")
+        with patch(
+            "worker_ui.load_env_config",
+            return_value={
+                "base_url": "",
+                "upload_url": "",
+                "keyword": "",
+                "username": "",
+                "password": "",
+            },
+        ):
+            self.window._load_env_config(show_message=True)
+        self.assertEqual(self.window.username.get(), "")
+        self.assertEqual(self.window.password.get(), "")
 
 
 if __name__ == "__main__":

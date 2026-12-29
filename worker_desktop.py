@@ -38,8 +38,8 @@ class WorkerDesktopWindow(ttk.Window):
         self.base_url = tk.StringVar(value=DEFAULT_BASE_URL)
         self.upload_url = tk.StringVar(value=DEFAULT_UPLOAD_URL)
         self.keyword = tk.StringVar(value="sneakers")
-        self.username = tk.StringVar()
-        self.password = tk.StringVar()
+        self.username = tk.StringVar(value="")
+        self.password = tk.StringVar(value="")
         self.fetch_number = tk.IntVar(value=3)
         self.create_number = tk.IntVar(value=3)
         self._selected: dict[str, set[str]] = {
@@ -98,6 +98,7 @@ class WorkerDesktopWindow(ttk.Window):
         self._configure_theme()
         self._build_shell()
         self._display_sku_settings()
+        self._load_env_config(show_message=False)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._poll_job = self.after(POLL_INTERVAL_MS, self._refresh)
 
@@ -150,10 +151,61 @@ class WorkerDesktopWindow(ttk.Window):
         self._entry_field(panel, "FROM · SkyBuy URL", self.base_url, 0, 0)
         self._entry_field(panel, "TO · CN2BD owner URL", self.upload_url, 0, 1)
         self._entry_field(panel, "Search keyword", self.keyword, 0, 2)
-        self._entry_field(panel, "CN2BD email · optional", self.username, 0, 3)
+        self._entry_field(panel, "CN2BD email", self.username, 0, 3)
         self._entry_field(
-            panel, "CN2BD password · run only", self.password, 0, 4, show="•"
+            panel, "CN2BD password", self.password, 0, 4, show="•"
         )
+        env_bar = ttk.Frame(panel)
+        env_bar.grid(row=1, column=0, columnspan=5, sticky="e", padx=5, pady=(8, 0))
+        ttk.Button(
+            env_bar,
+            text="Load from .env",
+            bootstyle="secondary-outline",
+            command=lambda: self._load_env_config(show_message=True),
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            env_bar,
+            text="Save to .env",
+            bootstyle="primary-outline",
+            command=self._save_env_config,
+        ).pack(side="left")
+
+    def _load_env_config(self, show_message: bool = True) -> None:
+        try:
+            config = worker_ui.load_env_config()
+        except (OSError, ValueError) as error:
+            if show_message:
+                self._show_message(f"Could not read .env: {error}")
+            return
+        if config["base_url"]:
+            self.base_url.set(config["base_url"])
+        if config["upload_url"]:
+            self.upload_url.set(config["upload_url"])
+        if config["keyword"]:
+            self.keyword.set(config["keyword"])
+        self.username.set(config["username"])
+        self.password.set(config["password"])
+        if show_message:
+            if any(config.values()):
+                self._show_message("Loaded configuration from .env.")
+            else:
+                self._show_message("No saved values found in .env; fields cleared.")
+
+    def _save_env_config(self) -> None:
+        try:
+            worker_ui.save_env_config(
+                {
+                    "base_url": self.base_url.get().strip(),
+                    "upload_url": self.upload_url.get().strip(),
+                    "keyword": self.keyword.get().strip(),
+                    "username": self.username.get().strip(),
+                    "password": self.password.get(),
+                }
+            )
+        except (OSError, ValueError) as error:
+            self._show_message(f"Could not save .env: {error}")
+            return
+        self._show_message("Saved configuration to .env.")
 
     @staticmethod
     def _entry_field(
@@ -952,8 +1004,6 @@ class WorkerDesktopWindow(ttk.Window):
                 self._upload_queue[code]["upload_status"] = "pending"
         self._signatures.pop("queue", None)
         self._render_table("queue")
-        self.password.set("")
-        self.username.set("")
         self._show_page("workflow")
         self.workspace_tabs.select(2)
         self._show_message("Upload started. Cancellation finishes the current product.")

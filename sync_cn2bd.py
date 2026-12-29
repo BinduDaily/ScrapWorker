@@ -456,6 +456,57 @@ def _set_field(
     return True
 
 
+_RICH_EDITOR_RESOLVER_JS = """
+const findRichEditor = (element) => {
+    const collectData = (node) => {
+        const list = [];
+        try {
+            const alpineData = window.Alpine?.$data(node);
+            if (alpineData) list.push(alpineData);
+        } catch {
+            // Alpine may not expose component data for every ancestor.
+        }
+        if (Array.isArray(node._x_dataStack)) {
+            for (const stackItem of node._x_dataStack) {
+                if (stackItem && typeof stackItem === "object") {
+                    list.push(stackItem);
+                }
+            }
+        }
+        return list;
+    };
+    const candidates = [];
+    let ownerData = null;
+    for (let node = element; node; node = node.parentElement) {
+        for (const data of collectData(node)) {
+            if (!ownerData && (typeof data.getEditor === "function" || typeof data.$getEditor === "function")) {
+                ownerData = data;
+            }
+            for (const getter of [data.getEditor, data.$getEditor]) {
+                if (typeof getter === "function") {
+                    try {
+                        const resolved = getter.call(data);
+                        if (resolved) candidates.push(resolved);
+                    } catch {
+                        // Editor may not be ready yet.
+                    }
+                }
+            }
+            candidates.push(
+                data.editor,
+                data.editorInstance,
+                data.tiptap,
+                data.quill,
+                data.ckEditor,
+                ...Object.values(data)
+            );
+        }
+    }
+    return { candidates, ownerData };
+};
+"""
+
+
 def _set_field_id(
     driver: Any,
     field_id: str,
@@ -527,7 +578,8 @@ def _set_field_id(
     if control.get_attribute("contenteditable") == "true":
         if html_value:
             insert_mode = driver.execute_script(
-                """
+                _RICH_EDITOR_RESOLVER_JS
+                + """
                 const element = arguments[0];
                 const content = arguments[1];
                 const emitInput = (target) => {
@@ -537,23 +589,7 @@ def _set_field_id(
                     }));
                     target.dispatchEvent(new Event("change", { bubbles: true }));
                 };
-                const candidates = [];
-                for (let node = element; node; node = node.parentElement) {
-                    try {
-                        const data = window.Alpine?.$data(node);
-                        if (data) {
-                            candidates.push(
-                                data.editor,
-                                data.editorInstance,
-                                data.tiptap,
-                                data.quill,
-                                ...Object.values(data)
-                            );
-                        }
-                    } catch {
-                        // Alpine may not expose component data for every ancestor.
-                    }
-                }
+                const { candidates } = findRichEditor(element);
                 const tiptap = candidates.find(
                     (candidate) => candidate?.commands?.setContent
                 );
@@ -889,47 +925,81 @@ def _verify_description_field(
         if control is None:
             last_observation = (None, None)
             return False
-        actual = browser.execute_script(
-            """
+        observed = browser.execute_script(
+            _RICH_EDITOR_RESOLVER_JS
+            + """
             const element = arguments[0];
-            const candidates = [];
-            for (let node = element; node; node = node.parentElement) {
-                try {
-                    const data = window.Alpine?.$data(node);
-                    if (data) {
-                        candidates.push(
-                            data.editor,
-                            data.editorInstance,
-                            data.tiptap,
-                            data.quill,
-                            ...Object.values(data)
-                        );
-                    }
-                } catch {
-                    // Ancestors without Alpine data are expected.
+            const { candidates, ownerData } = findRichEditor(element);
+            const countDocImages = (node) => {
+                if (!node || typeof node !== "object") return 0;
+                let count = node.type === "image" ? 1 : 0;
+                if (Array.isArray(node.content)) {
+                    for (const child of node.content) count += countDocImages(child);
                 }
-            }
+                return count;
+            };
+            const checkStateSynced = (html) => {
+                if (!ownerData || ownerData.state === undefined || ownerData.state === null) {
+                    return true;
+                }
+                const state = ownerData.state;
+                if (typeof state === "string") {
+                    return state.length > 0 || html.length === 0;
+                }
+                if (typeof state === "object" && state.type === "doc") {
+                    const expectedImgs = (html.match(/<img\\b/gi) || []).length;
+                    if (expectedImgs > 0) {
+                        return countDocImages(state) >= expectedImgs;
+                    }
+                    const textLen = JSON.stringify(state).replace(/[{}"\\[\\]:,]/g, "").length;
+                    return textLen > 0;
+                }
+                return true;
+            };
             const tiptap = candidates.find((candidate) => candidate?.getHTML);
-            if (tiptap) return tiptap.getHTML();
+            if (tiptap) {
+                const html = tiptap.getHTML();
+                return { html, stateSynced: checkStateSynced(html) };
+            }
             const quill = candidates.find(
                 (candidate) => candidate?.root?.innerHTML !== undefined
             );
-            if (quill) return quill.root.innerHTML;
+            if (quill) {
+                const html = quill.root.innerHTML;
+                return { html, stateSynced: checkStateSynced(html) };
+            }
             const ckEditor = candidates.find((candidate) => candidate?.getData);
-            if (ckEditor) return ckEditor.getData();
+            if (ckEditor) {
+                const html = ckEditor.getData();
+                return { html, stateSynced: checkStateSynced(html) };
+            }
             const tinyMce = window.tinymce?.get(element.id);
-            if (tinyMce?.getContent) return tinyMce.getContent();
-            return element.value ?? element.innerHTML ?? element.innerText ??
+            if (tinyMce?.getContent) {
+                const html = tinyMce.getContent();
+                return { html, stateSynced: checkStateSynced(html) };
+            }
+            const html = element.value ?? element.innerHTML ?? element.innerText ??
                 element.textContent ?? "";
+            return { html, stateSynced: true };
             """,
             control,
         )
+        if isinstance(observed, dict):
+            actual = observed.get("html", "")
+            state_synced = bool(observed.get("stateSynced", True))
+        else:
+            actual = observed
+            state_synced = True
         last_observation = (control, actual)
         if is_html:
-            return _description_signature(
-                str(actual or ""), sanitize=False
-            ) == expected_signature
-        return _normalized_description(actual) == _normalized_description(description)
+            return (
+                state_synced
+                and _description_signature(str(actual or ""), sanitize=False)
+                == expected_signature
+            )
+        return state_synced and (
+            _normalized_description(actual) == _normalized_description(description)
+        )
 
     if observe(driver):
         return
@@ -1025,7 +1095,7 @@ def _open_dropdown(
     name: str,
     By: Any,
     description: str,
-) -> None:
+) -> Any | None:
     triggers = (
         [container] if _is_dropdown_trigger(container) else []
     ) + container.find_elements(
@@ -1050,9 +1120,17 @@ def _open_dropdown(
         trigger,
     )
     trigger.click()
+    get_attr = getattr(trigger, "get_attribute", None)
+    if (
+        callable(get_attr)
+        and get_attr("aria-controls")
+        and get_attr("aria-expanded") == "false"
+    ):
+        driver.execute_script("arguments[0].click();", trigger)
     if getattr(trigger, "tag_name", "") in {"input", "textarea"}:
         trigger.clear()
         trigger.send_keys(name)
+    return trigger
 
 
 def _is_dropdown_trigger(element: Any) -> bool:
@@ -1066,6 +1144,13 @@ def _is_dropdown_trigger(element: Any) -> bool:
     )
 
 
+def _dropdown_option_text(item: Any) -> str:
+    text = _text(getattr(item, "text", ""))
+    if text:
+        return text
+    return _text(item.get_attribute("textContent") or "")
+
+
 def _wait_for_dropdown_option(
     driver: Any,
     name: str,
@@ -1073,19 +1158,55 @@ def _wait_for_dropdown_option(
     description: str,
     WebDriverWait: Any | None,
     TimeoutException: Any | None,
+    panel_id: str | None = None,
 ) -> Any:
+    wanted = _text(name)
+    searched = False
+
+    def search_scope(browser: Any) -> Any:
+        if panel_id:
+            panels = browser.find_elements(By.ID, panel_id)
+            if panels:
+                return panels[0]
+        return browser
+
     def find_option(browser: Any) -> Any | None:
-        options = browser.find_elements(
-            By.CSS_SELECTOR, "[role='option'], button, li"
-        )
-        return next(
-            (
-                item
-                for item in options
-                if item.is_displayed() and _text(item.text) == _text(name)
-            ),
-            None,
-        )
+        nonlocal searched
+        scope = search_scope(browser)
+        try:
+            options = scope.find_elements(
+                By.CSS_SELECTOR, "[role='option'], button, li"
+            )
+            for item in options:
+                try:
+                    if item.is_displayed() and _dropdown_option_text(item) == wanted:
+                        return item
+                except Exception as error:
+                    if type(error).__name__ == "StaleElementReferenceException":
+                        continue
+                    raise
+            if panel_id and not searched:
+                inputs = scope.find_elements(
+                    By.CSS_SELECTOR,
+                    "input[aria-label='Search'], input[placeholder*='search' i], input[type='search'], input[type='text']",
+                )
+                search_input = next(
+                    (
+                        inp
+                        for inp in inputs
+                        if inp.is_displayed() and inp.is_enabled()
+                    ),
+                    None,
+                )
+                if search_input is not None:
+                    searched = True
+                    search_input.clear()
+                    search_input.send_keys(name)
+        except Exception as error:
+            if type(error).__name__ == "StaleElementReferenceException":
+                return None
+            raise
+        return None
 
     option = find_option(driver)
     if option is not None:
@@ -1119,25 +1240,48 @@ def _select_id_option(
         _select_text(target, name, field_id, By, Select)
         return
     containers = target.find_elements(
-        By.XPATH, "./ancestor::div[contains(@class, 'fi-fo-field-wrp')][1]"
+        By.XPATH,
+        "./ancestor::div["
+        "contains(concat(' ', normalize-space(@class), ' '), ' fi-select-input-ctn ') "
+        "or contains(concat(' ', normalize-space(@class), ' '), ' fi-fo-field-wrp ') "
+        "or contains(concat(' ', normalize-space(@class), ' '), ' fi-fo-field ')"
+        "][1]",
     )
     container = containers[0] if containers else target
     selects = container.find_elements(By.TAG_NAME, "select")
     if selects:
         _select_text(selects[0], name, field_id, By, Select)
         return
-    _open_dropdown(
-        driver, container, name, By, f"CN2BD dropdown id {field_id!r}"
+    description = f"CN2BD dropdown id {field_id!r}"
+    trigger = _open_dropdown(driver, container, name, By, description)
+    trigger_attr = getattr(trigger, "get_attribute", None)
+    target_attr = getattr(target, "get_attribute", None)
+    panel_id = (
+        trigger_attr("aria-controls")
+        if callable(trigger_attr)
+        else (target_attr("aria-controls") if callable(target_attr) else None)
     )
     option = _wait_for_dropdown_option(
         driver,
         name,
         By,
-        f"CN2BD dropdown id {field_id!r}",
+        description,
         WebDriverWait,
         TimeoutException,
+        panel_id=panel_id,
     )
+    if panel_id:
+        driver.execute_script(
+            "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});",
+            option,
+        )
     option.click()
+    if (
+        callable(trigger_attr)
+        and panel_id
+        and trigger_attr("aria-expanded") == "true"
+    ):
+        driver.execute_script("arguments[0].click();", option)
 
 
 def _find_table_search(driver: Any, By: Any) -> Any:
@@ -1358,9 +1502,17 @@ def _search_index(
         ) from search_error
     from selenium.webdriver.common.keys import Keys
 
-    search.send_keys(Keys.ENTER)
+    search_wire_model = ""
+    get_attr = getattr(search, "get_attribute", None)
+    if callable(get_attr):
+        search_wire_model = str(get_attr("wire:model.live.debounce.500ms") or get_attr("wire:model.live") or "")
+    if not search_wire_model:
+        search.send_keys(Keys.ENTER)
+
+    unverified_since: float | None = None
 
     def completed_search(browser: Any) -> str | None:
+        nonlocal unverified_since
         if "/login" in (getattr(browser, "current_url", "") or ""):
             return "session_expired"
         try:
@@ -1373,6 +1525,7 @@ def _search_index(
                 if any(_text(cell.text) == _text(search_term) for cell in cells):
                     matching_rows.append(row)
             if matching_rows:
+                unverified_since = None
                 if expected_parent is _NO_PARENT_CHECK:
                     return "ambiguous" if len(matching_rows) > 1 else "match"
                 matching_parents = [
@@ -1396,14 +1549,16 @@ def _search_index(
             )
             if any(state.is_displayed() for state in empty_states):
                 return "empty"
-            if rows:
-                tables = browser.find_elements(By.CSS_SELECTOR, "table")
-                if tables and tables[0].text != initial_table_text:
-                    return "unverified"
-                return None
             tables = browser.find_elements(By.CSS_SELECTOR, "table")
             if tables and tables[0].text != initial_table_text:
-                return "unverified"
+                now = time.monotonic()
+                if unverified_since is None:
+                    unverified_since = now
+                    return None
+                if now - unverified_since >= 3.0:
+                    return "unverified"
+                return None
+            unverified_since = None
             return None
         except StaleElementReferenceException:
             return None
@@ -1775,6 +1930,25 @@ def _repeater_add_button(container: Any, label: str, By: Any) -> Any:
     return button
 
 
+def _wait_for_livewire_idle(driver: Any, By: Any, timeout: float = 3.0) -> None:
+    """Briefly wait for visible Livewire loading indicators to disappear."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            indicators = driver.find_elements(
+                By.CSS_SELECTOR,
+                "[wire\\:loading]:not([style*='display: none'])",
+            )
+            if not any(
+                getattr(item, "is_displayed", lambda: False)()
+                for item in indicators
+            ):
+                return
+        except Exception:
+            return
+        time.sleep(0.1)
+
+
 def _resize_repeater(
     driver: Any,
     container_id: str,
@@ -1785,12 +1959,21 @@ def _resize_repeater(
     WebDriverWait: Any,
     TimeoutException: Any,
 ) -> Any:
+    count_label = "file inputs" if row_selector == "input[type='file']" else "rows"
     container = _repeater_container(driver, container_id, By)
+    stale_retries = 0
     while len(container.find_elements(By.CSS_SELECTOR, row_selector)) < target_count:
+        _wait_for_livewire_idle(driver, By, timeout=2.0)
+        container = _repeater_container(driver, container_id, By)
         previous_count = len(container.find_elements(By.CSS_SELECTOR, row_selector))
+        if previous_count >= target_count:
+            break
         button = _repeater_add_button(container, add_label, By)
         _scroll_to_center(driver, button)
-        button.click()
+        if not driver.execute_script(
+            "arguments[0].click(); return true;", button
+        ):
+            button.click()
         try:
             WebDriverWait(driver, REPEATER_WAIT_SECONDS).until(
                 lambda _browser: len(
@@ -1800,15 +1983,21 @@ def _resize_repeater(
                 )
                 > previous_count
             )
+            stale_retries = 0
         except TimeoutException as error:
             current_count = len(
                 _repeater_container(driver, container_id, By).find_elements(
                     By.CSS_SELECTOR, row_selector
                 )
             )
+            if stale_retries < 2 and current_count <= previous_count:
+                stale_retries += 1
+                time.sleep(0.4)
+                container = _repeater_container(driver, container_id, By)
+                continue
             raise SyncError(
                 f"CN2BD did not add a {add_label!r} row "
-                f"(file inputs: {current_count}; expected more than "
+                f"({count_label}: {current_count}; expected more than "
                 f"{previous_count}) at {driver.current_url}."
             ) from error
         container = _repeater_container(driver, container_id, By)
@@ -1881,6 +2070,72 @@ def _set_control_value(control: Any, value: str) -> None:
     control.send_keys(value)
 
 
+def _seller_spec_pairs(row: dict[str, str]) -> list[tuple[str, str]]:
+    """Build specification key/value pairs for extracted SkyBuy seller info."""
+    raw_info = row.get("Seller Info", "")
+    info = _json_cell(raw_info, {}, "seller info") if raw_info else {}
+    if not isinstance(info, dict):
+        info = {}
+    if not info:
+        source_data = _json_cell(row.get("Source Data", ""), {}, "source data")
+        if isinstance(source_data, dict) and isinstance(source_data.get("vendor"), dict):
+            info = dict(source_data["vendor"])
+    mapping = (
+        ("Seller ID", info.get("id") or row.get("Seller ID", "")),
+        ("Seller Store", info.get("store_name") or info.get("name") or row.get("Seller Name", "")),
+        ("Seller Level", info.get("level")),
+        ("Seller Item Score", info.get("item_score")),
+        ("Seller Delivery Score", info.get("delivery_score")),
+        ("Seller Service Score", info.get("service_score")),
+    )
+    return [
+        (label, _cell_text(val))
+        for label, val in mapping
+        if val not in (None, "") and _cell_text(val)
+    ]
+
+
+def _bundle_price_rows(row: dict[str, str]) -> list[dict[str, str]]:
+    """Parse normalized wholesale/bundle price tiers for CN2BD form.prices."""
+    raw_tiers = row.get("Bundle Prices", "")
+    tiers = _json_cell(raw_tiers, [], "bundle prices") if raw_tiers else []
+    if not isinstance(tiers, list):
+        tiers = []
+    if not tiers:
+        source_data = _json_cell(row.get("Source Data", ""), {}, "source data")
+        if isinstance(source_data, dict):
+            ranges = source_data.get("quantity_ranges")
+            if isinstance(ranges, list):
+                tiers = scraper._extract_bundle_prices(source_data)
+    result: list[dict[str, str]] = []
+    for tier in tiers:
+        if not isinstance(tier, dict):
+            continue
+        min_qty = _cell_text(tier.get("min_qty") or tier.get("minimum_qty"))
+        max_qty = _cell_text(tier.get("max_qty"))
+        unit_price = money_value(
+            _cell_text(
+                tier.get("unit_price")
+                or tier.get("unit_price_bdt")
+                or tier.get("sale_price")
+                or tier.get("regular_price")
+                or tier.get("price")
+            )
+        )
+        if not min_qty or not unit_price:
+            continue
+        classification = "retail" if min_qty == "1" else "wholesale"
+        result.append(
+            {
+                "min_qty": min_qty,
+                "max_qty": max_qty,
+                "unit_price_bdt": unit_price,
+                "customer_classification": classification,
+            }
+        )
+    return result
+
+
 def _fill_specifications(
     driver: Any,
     row: dict[str, str],
@@ -1896,6 +2151,11 @@ def _fill_specifications(
         for key, value in specifications.items()
         if _cell_text(key) and _cell_text(value)
     ]
+    existing_keys = {key.casefold() for key, _ in pairs}
+    for label, value in _seller_spec_pairs(row):
+        if label.casefold() not in existing_keys:
+            pairs.append((label, value))
+            existing_keys.add(label.casefold())
     section = _repeater_container(
         driver, "form.specifications::data::section", By
     )
@@ -2057,6 +2317,93 @@ def _remove_unused_wholesale_rows(
         WebDriverWait,
         TimeoutException,
     )
+
+
+def _fill_bundle_prices(
+    driver: Any,
+    row: dict[str, str],
+    By: Any,
+    Select: Any,
+    WebDriverWait: Any,
+    TimeoutException: Any,
+) -> None:
+    tiers = _bundle_price_rows(row)
+    if not tiers:
+        _remove_unused_wholesale_rows(driver, By, WebDriverWait, TimeoutException)
+        return
+    row_selector = "input[id^='form.prices.'][id$='.min_qty']"
+    container = _resize_repeater(
+        driver,
+        "form.prices",
+        row_selector,
+        len(tiers),
+        "Add to prices",
+        By,
+        WebDriverWait,
+        TimeoutException,
+    )
+    min_fields = container.find_elements(By.CSS_SELECTOR, row_selector)
+    if len(min_fields) < len(tiers):
+        raise SyncError("CN2BD did not expose all wholesale price tier rows.")
+    for index, tier in enumerate(tiers):
+        prefix = min_fields[index].get_attribute("id").rsplit(".", 1)[0]
+        for suffix in ("min_qty", "max_qty", "unit_price_bdt"):
+            value = tier.get(suffix, "")
+            if not value:
+                continue
+            matches = driver.find_elements(By.ID, f"{prefix}.{suffix}")
+            if matches:
+                _set_control_value(matches[0], value)
+                if callable(getattr(driver, "execute_script", None)):
+                    driver.execute_script(
+                        "const input = arguments[0];"
+                        "const value = arguments[1];"
+                        "if (input && input.value !== value) {"
+                        "  const setter = Object.getOwnPropertyDescriptor("
+                        "    HTMLInputElement.prototype, 'value').set;"
+                        "  setter.call(input, value);"
+                        "}"
+                        "if (input) {"
+                        "  input.dispatchEvent(new Event('input', {bubbles: true}));"
+                        "  input.dispatchEvent(new Event('change', {bubbles: true}));"
+                        "}",
+                        matches[0],
+                        value,
+                    )
+        cls_matches = driver.find_elements(
+            By.ID, f"{prefix}.customer_classification"
+        )
+        if cls_matches and tier.get("customer_classification"):
+            cls_value = tier["customer_classification"]
+            try:
+                Select(cls_matches[0]).select_by_value(cls_value)
+            except Exception:
+                pass
+
+
+def _select_shop_option(
+    driver: Any,
+    shop_name: str,
+    By: Any,
+    Select: Any,
+    WebDriverWait: Any,
+    TimeoutException: Any,
+) -> None:
+    """Best-effort selection of the CN2BD storefront shop (e.g. 'skybuy')."""
+    if not shop_name:
+        return
+    try:
+        _select_id_option(
+            driver,
+            "form.shop_id",
+            shop_name,
+            By,
+            Select,
+            WebDriverWait,
+            TimeoutException,
+        )
+    except SyncError as error:
+        print(f"Warning: Could not select CN2BD shop {shop_name!r}: {error}")
 
 
 def _upload_product_images(
@@ -2274,33 +2621,25 @@ def _create_product(
             )
         driver.get(f"{OWNER_URL}/products/create")
         with tempfile.TemporaryDirectory(prefix="cn2bd-image-") as directory:
+            deferred_description = values.get("form.description", "")
             for field_id, value in values.items():
-                step = f"filling field {field_id!r}"
                 if field_id == "form.description":
-                    _set_description_field(
-                        driver,
-                        value,
-                        By,
-                        parts[2],
-                        WebDriverWait,
-                        TimeoutException,
-                        required=bool(value),
-                    )
-                else:
-                    _set_field_id(
-                        driver,
-                        field_id,
-                        value,
-                        By,
-                        parts[2],
-                        required=field_id in {
-                            "form.name",
-                            "form.sku",
-                            "form.base_price_bdt",
-                        },
-                        WebDriverWait=WebDriverWait,
-                        TimeoutException=TimeoutException,
-                    )
+                    continue
+                step = f"filling field {field_id!r}"
+                _set_field_id(
+                    driver,
+                    field_id,
+                    value,
+                    By,
+                    parts[2],
+                    required=field_id in {
+                        "form.name",
+                        "form.sku",
+                        "form.base_price_bdt",
+                    },
+                    WebDriverWait=WebDriverWait,
+                    TimeoutException=TimeoutException,
+                )
             step = "selecting the category"
             _select_id_option(
                 driver,
@@ -2311,13 +2650,22 @@ def _create_product(
                 WebDriverWait,
                 TimeoutException,
             )
+            step = "selecting the shop"
+            _select_shop_option(
+                driver,
+                "skybuy",
+                By,
+                parts[2],
+                WebDriverWait,
+                TimeoutException,
+            )
             step = "filling specifications"
             _fill_specifications(
                 driver, row, By, WebDriverWait, TimeoutException
             )
-            step = "removing unused wholesale rows"
-            _remove_unused_wholesale_rows(
-                driver, By, WebDriverWait, TimeoutException
+            step = "filling wholesale bundle prices"
+            _fill_bundle_prices(
+                driver, row, By, parts[2], WebDriverWait, TimeoutException
             )
             step = "filling variants"
             _fill_variants(
@@ -2335,6 +2683,17 @@ def _create_product(
                 WebDriverWait,
                 TimeoutException,
             )
+            if deferred_description:
+                step = "filling field 'form.description'"
+                _set_description_field(
+                    driver,
+                    deferred_description,
+                    By,
+                    parts[2],
+                    WebDriverWait,
+                    TimeoutException,
+                    required=True,
+                )
             step = "submitting the product form"
             _submit_form(
                 driver,

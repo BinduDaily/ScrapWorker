@@ -815,6 +815,62 @@ class WorkerHttpHandlerTests(unittest.TestCase):
         self.assertEqual(status_stop, 200)
         self.assertEqual(status_reset, 200)
 
+    def test_env_config_helpers_preserve_unrelated_lines_and_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("# comment\nOTHER_KEY=keep\ncn2bd_user_email=old@x.com\n")
+            worker_ui.save_env_config(
+                {
+                    "upload_url": "https://cn2bd.com/owner",
+                    "username": "new@x.com",
+                    "password": "p w#1",
+                },
+                env_file,
+            )
+            self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+            text = env_file.read_text()
+            self.assertIn("# comment", text)
+            self.assertIn("OTHER_KEY=keep", text)
+            loaded = worker_ui.load_env_config(env_file)
+            self.assertEqual(loaded["upload_url"], "https://cn2bd.com/owner")
+            self.assertEqual(loaded["username"], "new@x.com")
+            self.assertEqual(loaded["password"], "p w#1")
+            self.assertEqual(loaded["keyword"], "")
+
+            with self.assertRaises(ValueError):
+                worker_ui.save_env_config({"username": "bad\nINJECTED=1"}, env_file)
+
+    def test_env_endpoint_requires_token_and_saves_config(self) -> None:
+        host = f"127.0.0.1:{self.port}"
+        status_unauth, _, _ = self._request("GET", "/api/env", headers={"Host": host})
+        self.assertEqual(status_unauth, 403)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            with patch.object(worker_ui, "ENV_PATH", env_file):
+                status_save, _, _ = self._request(
+                    "POST",
+                    "/api/env",
+                    body=json.dumps(
+                        {
+                            "upload_url": "https://cn2bd.com/owner",
+                            "username": "admin@x.com",
+                            "password": "secret",
+                        }
+                    ).encode("utf-8"),
+                    headers={"Host": host, "X-Worker-Token": self.token},
+                )
+                self.assertEqual(status_save, 200)
+                status_get, _, raw = self._request(
+                    "GET",
+                    "/api/env",
+                    headers={"Host": host, "X-Worker-Token": self.token},
+                )
+                self.assertEqual(status_get, 200)
+                data = json.loads(raw.decode("utf-8"))
+                self.assertEqual(data["username"], "admin@x.com")
+                self.assertEqual(data["password"], "secret")
+
 
 if __name__ == "__main__":
     unittest.main()

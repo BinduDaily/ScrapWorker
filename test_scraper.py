@@ -156,8 +156,8 @@ class ScraperTests(unittest.TestCase):
         self.assertEqual(details["specifications"]["Material"], "Oxford cloth")
         self.assertEqual(details["images"], [
             "https://images.example/main.jpg",
-            "https://images.example/blue.jpg",
         ])
+        self.assertEqual(details["variants"][0]["image"], "https://images.example/blue.jpg")
         self.assertEqual(details["variants"][0]["Color"], "Blue")
         self.assertEqual(details["variants"][0]["sku"], "VAR-1")
         self.assertEqual(details["variants"][0]["price"], 165)
@@ -193,8 +193,7 @@ class ScraperTests(unittest.TestCase):
         self.assertEqual(row["Page Price"], "BDT\u00a0600.00")
         self.assertEqual(
             row["Images"],
-            '["https://skybuybd.com/main.jpg","https://skybuybd.com/side.jpg",'
-            '"https://skybuybd.com/listing-side.jpg"]',
+            '["https://skybuybd.com/main.jpg","https://skybuybd.com/side.jpg"]',
         )
 
     def test_product_mapping_uses_detail_payload_fields_and_page_url(self) -> None:
@@ -609,6 +608,90 @@ class ScraperTests(unittest.TestCase):
             "<p>Zero null defects and undefined fit issues.</p><span>null</span>"
         )
         self.assertEqual(text, "Zero null defects and undefined fit issues.")
+
+    def test_fetch_description_html_retries_numeric_code_with_abb_prefix(self) -> None:
+        requested_urls: list[str] = []
+
+        class FakeResponse:
+            def __init__(self, body: bytes):
+                self._body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _limit=-1):
+                return self._body
+
+        def fake_open(request, timeout):
+            requested_urls.append(request.full_url)
+            if request.full_url.endswith("/946456112072"):
+                return FakeResponse(b'{"result": ""}')
+            return FakeResponse(b'{"result": "<p><img src=\\"https://cbu01.alicdn.com/a.jpg\\"></p>"}')
+
+        with patch("scraper._open_url", side_effect=fake_open):
+            html = scraper.fetch_description_html("946456112072", 10)
+
+        self.assertIn("cbu01.alicdn.com", html)
+        self.assertEqual(len(requested_urls), 2)
+        self.assertTrue(requested_urls[1].endswith("/abb-946456112072"))
+
+    def test_product_to_row_reads_case_insensitive_spec_category_and_drops_undefined_og_url(self) -> None:
+        row = scraper.product_to_row(
+            {"code": "abb-10", "title": "Loafer", "price": 500},
+            "fallback",
+            {
+                "specifications": {"Product Category": "Leather Shoes"},
+                "metadata": {"og:url": "https://skybuybd.com/product/undefined"},
+            },
+        )
+        self.assertEqual(row["Category"], "Leather Shoes")
+        self.assertEqual(row["Open Graph URL"], "")
+
+    def test_extracts_seller_info_bundle_prices_and_separates_description_images(self) -> None:
+        row = scraper.product_to_row(
+            {"code": "abb-831", "title": "Loafer", "image": "https://cbu01.alicdn.com/search-thumb.jpg"},
+            "shoes",
+            {
+                "images": ["https://cbu01.alicdn.com/gallery-1.jpg", "https://cbu01.alicdn.com/gallery-2.jpg"],
+                "description_images": ["https://cbu01.alicdn.com/desc-banner.jpg"],
+                "product_data": {
+                    "vendor": {
+                        "id": "V-123",
+                        "name": "Alpha Store",
+                        "store_name": "Alpha Official",
+                        "level": 4.9,
+                        "item_score": 4.8,
+                        "delivery_score": 4.5,
+                        "service_score": 4.7,
+                    },
+                    "quantity_ranges": [
+                        {"minimum_qty": 500, "regular_price": 291, "sale_price": None},
+                        {"minimum_qty": 1, "regular_price": 315, "sale_price": None},
+                    ],
+                },
+            },
+        )
+        self.assertEqual(
+            json.loads(row["Images"]),
+            ["https://cbu01.alicdn.com/gallery-1.jpg", "https://cbu01.alicdn.com/gallery-2.jpg"],
+        )
+        self.assertEqual(
+            json.loads(row["Description Images"]),
+            ["https://cbu01.alicdn.com/desc-banner.jpg"],
+        )
+        self.assertEqual(row["Seller ID"], "V-123")
+        self.assertEqual(row["Seller Name"], "Alpha Store")
+        self.assertEqual(json.loads(row["Seller Info"])["level"], 4.9)
+        self.assertEqual(
+            json.loads(row["Bundle Prices"]),
+            [
+                {"min_qty": 1, "max_qty": "499", "unit_price": "315"},
+                {"min_qty": 500, "max_qty": "", "unit_price": "291"},
+            ],
+        )
 
 
 if __name__ == "__main__":
