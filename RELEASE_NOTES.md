@@ -1,9 +1,17 @@
 # Release Notes & Patch History — Scrapy - the scrapper
 
 - **Product:** Scrapy - the scrapper
-- **Latest Version:** `1.0.5`
+- **Latest Version:** `1.0.6`
 - **Release Date:** `30 December 2026`
 - **Copyright:** `© 2026 Fintech Point`
+
+---
+
+## v1.0.6 — 30 December 2026 (Patch)
+- **Linux App Icon & Dock Fix:** set `className="scrapy"` (`WM_CLASS=Scrapy`) and `iconphoto=None` on `ttk.Window`, loaded multi-resolution `16–256px` window icons via `iconphoto(True, ...)`.
+- **SKU Matrix Persistence Fix:** added `merge_with_saved()`, reloaded Settings matrix tables after upload and on tab switch, and stopped stale UI saves from clearing prior categories/brands/products.
+- **`commerce-suite` Sync Alignment:** added `_ensure_brand()`/`form.brand_id`, `_ensure_attribute_groups()`, structured variant `attributes`/`image`/`weight`/`bundle_prices`, `_upload_variant_images()`, per-variant `variant_target` bundle tiers, and templated descriptions (`Highlights`, `Key Specifications`, `Available Options`, `Product Details`).
+- **Rebuilt package:** `scrapy-the-scrapper_1.0.6_all.deb` (supersedes `1.0.5`).
 
 ---
 

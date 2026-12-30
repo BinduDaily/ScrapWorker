@@ -3402,6 +3402,111 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(payload["v-1"]["approx_weight_kg"])
         self.assertIn("340 with unit_price_bdt", out.getvalue())
 
+    def test_variant_separates_attributes_image_weight_and_bundle_prices(self) -> None:
+        row = {
+            "SKU": "PRD-77",
+            "Variants": json.dumps(
+                [
+                    {
+                        "Color": "Black",
+                        "Size": "40",
+                        "SKU": "V-BLK-40",
+                        "Stock": "12",
+                        "Price": "850",
+                        "Weight": "500 g",
+                        "image": "https://cbu01.alicdn.com/black.jpg",
+                        "bundle_prices": [
+                            {"min_qty": 10, "max_qty": "49", "unit_price": "790"}
+                        ],
+                    }
+                ]
+            ),
+            "Bundle Prices": json.dumps(
+                [{"min_qty": 1, "max_qty": "9", "unit_price": "850"}]
+            ),
+        }
+        variants = sync_cn2bd._variant_form_rows(row)
+        v = variants[0]
+        self.assertNotIn("image", v["name"].lower())
+        self.assertNotIn("http", v["name"].lower())
+        self.assertEqual(v["name"], "Color: Black / Size: 40")
+        self.assertEqual(v["attributes"], {"Color": "Black", "Size": "40"})
+        self.assertEqual(v["image"], "https://cbu01.alicdn.com/black.jpg")
+        self.assertEqual(v["approx_weight_kg"], "0.5")
+        self.assertEqual(v["price_bdt"], "850.00")
+
+        lw = sync_cn2bd._variant_livewire_payload(variants)["v-1"]
+        self.assertEqual(lw["attributes_json"], {"attributes": {"Color": "Black", "Size": "40"}})
+        self.assertEqual(lw["unit_price_bdt"], 850.0)
+        self.assertEqual(lw["approx_weight_kg"], 0.5)
+
+        tiers = sync_cn2bd._bundle_price_rows(row)
+        self.assertEqual(len(tiers), 2)
+        self.assertNotIn("variant_sku", tiers[0])
+        self.assertEqual(tiers[1]["variant_sku"], "V-BLK-40")
+
+        summary = sync_cn2bd._variant_option_summary(row)
+        self.assertEqual(summary, {"Color": ["Black"], "Size": ["40"]})
+
+    def test_ensure_brand_creates_missing_and_skips_404_gracefully(self) -> None:
+        parts = (object(), By, object(), RuntimeError, TimeoutError, RuntimeError, object())
+        driver = type(
+            "FakeDriver",
+            (),
+            {"current_url": "https://cn2bd.com/owner/brands", "title": "Brands", "get": lambda self, u: setattr(self, "current_url", u)},
+        )()
+        seen: set[str] = set()
+        with (
+            patch("sync_cn2bd._search_index", return_value=False),
+            patch("sync_cn2bd._set_field_id") as set_field,
+            patch("sync_cn2bd._submit_form") as submit,
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(
+                sync_cn2bd._ensure_brand(driver, "Apex", "https://cn2bd.com/owner", seen, parts),
+                "Apex",
+            )
+        set_field.assert_called_once()
+        submit.assert_called_once()
+        self.assertIn("apex", seen)
+
+        legacy = type(
+            "LegacyDriver",
+            (),
+            {"current_url": "https://cn2bd.com/owner/brands", "title": "404 Not Found", "get": lambda self, u: None},
+        )()
+        self.assertEqual(
+            sync_cn2bd._ensure_brand(legacy, "Apex", "https://cn2bd.com/owner", set(), parts),
+            "",
+        )
+
+    def test_sync_prices_via_livewire_sets_variant_target(self) -> None:
+        captured: dict[str, object] = {}
+
+        class FakeDriver:
+            def execute_script(self, script, *args):
+                if "comp.$wire.set('data.prices'" in script:
+                    captured["payload"] = args[0]
+                    return True
+                return True
+
+        class FakeWait:
+            def __init__(self, _d, _t):
+                pass
+
+            def until(self, cond):
+                return cond(FakeDriver())
+
+        tiers = [
+            {"min_qty": "1", "max_qty": "9", "unit_price_bdt": "850.00", "customer_classification": "retail"},
+            {"min_qty": "10", "max_qty": "", "unit_price_bdt": "790.00", "customer_classification": "wholesale", "variant_sku": "V-BLK-40"},
+        ]
+        self.assertTrue(sync_cn2bd._sync_prices_via_livewire(FakeDriver(), tiers, FakeWait, TimeoutError))
+        payload = captured["payload"]
+        self.assertIsNone(payload["p-1"]["variant_target"])
+        self.assertEqual(payload["p-2"]["variant_target"], "V-BLK-40")
+        self.assertEqual(payload["p-2"]["unit_price_bdt"], 790.0)
+
 
 if __name__ == "__main__":
     unittest.main()

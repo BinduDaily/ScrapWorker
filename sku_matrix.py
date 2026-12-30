@@ -322,6 +322,44 @@ def _variant_key(variant: dict[str, Any], occurrence: int) -> str:
     )
 
 
+def merge_with_saved(
+    incoming: dict[str, Any],
+    saved: dict[str, Any],
+    *,
+    preserve_unlisted_groups: bool = False,
+) -> dict[str, Any]:
+    """Merge previously persisted SKU assignments so stale UI state never wipes history."""
+    merged = validate_settings(incoming)
+    base = validate_settings(saved)
+
+    for key, value in base["products"].items():
+        merged["products"].setdefault(key, dict(value))
+    for key, assignments in base["variants"].items():
+        target = merged["variants"].setdefault(key, {})
+        for var_key, var_id in assignments.items():
+            target.setdefault(var_key, var_id)
+
+    for group, id_field, name_field in (
+        ("categories", "category_id", "category"),
+        ("brands", "brand_id", "brand"),
+    ):
+        existing_names = {_normal_name(e["name"]) for e in merged[group]}
+        existing_ids = {e["id"] for e in merged[group]}
+        reserved_ids = {
+            p[id_field] for p in base["products"].values() if p[id_field]
+        }
+        for entry in base[group]:
+            norm = _normal_name(entry["name"])
+            if not preserve_unlisted_groups and entry["id"] not in reserved_ids:
+                continue
+            if norm not in existing_names and entry["id"] not in existing_ids:
+                merged[group].append(dict(entry))
+                existing_names.add(norm)
+                existing_ids.add(entry["id"])
+
+    return validate_settings(merged)
+
+
 def apply_sku_matrix(
     rows: list[dict[str, str]], settings: dict[str, Any]
 ) -> tuple[list[dict[str, str]], dict[str, Any]]:

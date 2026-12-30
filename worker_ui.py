@@ -1746,8 +1746,16 @@ class WorkerController:
         sku_logs: list[str] = []
         if sku_settings is not None:
             try:
+                effective_settings = sku_settings
+                try:
+                    saved_on_disk = sku_matrix.load_settings()
+                    effective_settings = sku_matrix.merge_with_saved(
+                        sku_settings, saved_on_disk, preserve_unlisted_groups=True
+                    )
+                except (OSError, ValueError):
+                    pass
                 products, updated_settings = sku_matrix.apply_sku_matrix(
-                    products, sku_settings
+                    products, effective_settings
                 )
             except Exception:
                 with self._lock:

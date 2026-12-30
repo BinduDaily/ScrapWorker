@@ -258,6 +258,44 @@ class SkuMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "generate' or 'original"):
             sku_matrix.validate_settings(settings)
 
+    def test_merge_with_saved_preserves_previous_categories_brands_and_products(self) -> None:
+        saved = sku_matrix.default_settings()
+        saved["categories"] = [
+            {"name": "Men's casual leather shoes", "id": 1},
+            {"name": "Men's business leather shoes", "id": 2},
+        ]
+        saved["brands"] = [{"name": "Dragonfly", "id": 1}]
+        saved["products"] = {
+            "prd-946456112072": {
+                "category_id": 1,
+                "brand_id": 1,
+                "product_id": 1,
+                "category": "men's casual leather shoes",
+                "brand": "dragonfly",
+            }
+        }
+        saved["variants"] = {"prd-946456112072": {"sku:v1#1": 1}}
+
+        stale_ui = sku_matrix.default_settings()
+        stale_ui["sku_mode"] = "original"
+        merged = sku_matrix.merge_with_saved(
+            stale_ui, saved, preserve_unlisted_groups=True
+        )
+        self.assertEqual(merged["sku_mode"], "original")
+        self.assertEqual(len(merged["categories"]), 2)
+        self.assertEqual(merged["brands"], [{"name": "Dragonfly", "id": 1}])
+        self.assertIn("prd-946456112072", merged["products"])
+        self.assertEqual(merged["variants"]["prd-946456112072"]["sku:v1#1"], 1)
+
+        # In generate mode, reserved category/brand stays even if missing from stale UI,
+        # while an unreserved manually-deleted category is not resurrected.
+        stale_gen = sku_matrix.default_settings()
+        merged_gen = sku_matrix.merge_with_saved(
+            stale_gen, saved, preserve_unlisted_groups=False
+        )
+        self.assertEqual(merged_gen["categories"], [{"name": "Men's casual leather shoes", "id": 1}])
+        self.assertEqual(merged_gen["brands"], [{"name": "Dragonfly", "id": 1}])
+
 
 if __name__ == "__main__":
     unittest.main()

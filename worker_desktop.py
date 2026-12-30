@@ -325,7 +325,7 @@ def format_stall_diagnostic(
 
 
 APP_NAME = "Scrapy - the scrapper"
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 APP_PUBLISHER = "Fintech Point"
 APP_COPYRIGHT = "© 2026 Fintech Point"
 APP_RELEASE_DATE = "30 December 2026"
@@ -335,18 +335,35 @@ ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 class WorkerDesktopWindow(ttk.Window):
     def __init__(self, controller: worker_ui.WorkerController | None = None) -> None:
         self._theme_name = _load_theme_pref()
-        super().__init__(themename=_THEMES[self._theme_name]["ttk"])
+        super().__init__(
+            themename=_THEMES[self._theme_name]["ttk"],
+            iconphoto=None,
+            className="scrapy",
+        )
         self.title(f"{APP_NAME} · v{APP_VERSION}")
         self.geometry("1440x920")
         self.minsize(1080, 720)
         self._app_icon_photo: ImageTk.PhotoImage | None = None
+        self._app_icon_photos: list[ImageTk.PhotoImage] = []
         self._logo_mark_photo: ImageTk.PhotoImage | None = None
         try:
-            icon_path = ASSETS_DIR / "app_icon.png"
-            if icon_path.exists():
-                with Image.open(icon_path) as icon_img:
-                    self._app_icon_photo = ImageTk.PhotoImage(icon_img.convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS))
-                self.iconphoto(True, self._app_icon_photo)
+            for size in (256, 128, 64, 48, 32, 16):
+                sized = ASSETS_DIR / f"icon_{size}.png"
+                if sized.exists():
+                    with Image.open(sized) as icon_img:
+                        self._app_icon_photos.append(ImageTk.PhotoImage(icon_img.convert("RGBA")))
+            if not self._app_icon_photos:
+                icon_path = ASSETS_DIR / "app_icon.png"
+                if icon_path.exists():
+                    with Image.open(icon_path) as icon_img:
+                        self._app_icon_photos.append(
+                            ImageTk.PhotoImage(
+                                icon_img.convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
+                            )
+                        )
+            if self._app_icon_photos:
+                self._app_icon_photo = self._app_icon_photos[0]
+                self.iconphoto(True, *self._app_icon_photos)
         except Exception:
             pass
 
@@ -2139,6 +2156,8 @@ class WorkerDesktopWindow(ttk.Window):
         self._draw_step_cubes()
 
     def _show_page(self, page: str) -> None:
+        if page == "settings":
+            self._reload_sku_settings_if_changed()
         self._page_frames[page].tkraise()
         for key, button in self.nav_buttons.items():
             button.configure(
@@ -2177,15 +2196,41 @@ class WorkerDesktopWindow(ttk.Window):
                     tags=("even" if index % 2 == 1 else "odd",),
                 )
         self._update_sku_mode_ui()
+        try:
+            st = sku_matrix.DEFAULT_SETTINGS_PATH.stat()
+            self._sku_settings_sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._sku_settings_sig = None
         if self._sku_settings_error:
             self._status_text.set(self._sku_settings_error)
+
+    def _reload_sku_settings_if_changed(self) -> None:
+        try:
+            st = sku_matrix.DEFAULT_SETTINGS_PATH.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return
+        if getattr(self, "_sku_settings_sig", None) == sig:
+            return
+        try:
+            self._sku_settings = sku_matrix.load_settings()
+            self._sku_settings_error = ""
+            self._display_sku_settings()
+        except ValueError as error:
+            self._sku_settings_error = str(error)
 
     def _collect_sku_settings(self) -> dict[str, Any]:
         settings = dict(self._sku_settings)
         mode = self.sku_mode.get().strip().casefold() or "generate"
         settings["sku_mode"] = mode
         if mode == "original":
-            return sku_matrix.validate_settings(settings)
+            try:
+                saved = sku_matrix.load_settings()
+                return sku_matrix.merge_with_saved(
+                    settings, saved, preserve_unlisted_groups=True
+                )
+            except (OSError, ValueError):
+                return sku_matrix.validate_settings(settings)
         settings["shop_code"] = self.sku_shop_code.get()
         settings["starts"] = {
             key: value.get() for key, value in self.sku_start_values.items()
@@ -2309,9 +2354,17 @@ class WorkerDesktopWindow(ttk.Window):
 
     def _save_sku_settings(self) -> None:
         try:
-            self._sku_settings = sku_matrix.save_settings(
-                self._collect_sku_settings()
-            )
+            collected = self._collect_sku_settings()
+            try:
+                saved = sku_matrix.load_settings()
+                collected = sku_matrix.merge_with_saved(
+                    collected,
+                    saved,
+                    preserve_unlisted_groups=(collected.get("sku_mode") == "original"),
+                )
+            except (OSError, ValueError):
+                pass
+            self._sku_settings = sku_matrix.save_settings(collected)
         except (OSError, ValueError) as error:
             self._status_text.set(str(error))
             self._show_message(f"Could not save SKU settings: {error}")
@@ -2597,6 +2650,11 @@ class WorkerDesktopWindow(ttk.Window):
             self._show_message(str(error))
             return
         self._sku_settings_error = ""
+        try:
+            self._sku_settings = sku_matrix.load_settings()
+            self._display_sku_settings()
+        except (OSError, ValueError):
+            pass
         self._current_product_fraction = 0.0
         self._current_product_has_warning = False
         self._last_progress_message = ""

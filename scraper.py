@@ -529,9 +529,33 @@ def parse_product_page(
                 continue
             attributes = item.get("variant")
             variant = dict(attributes) if isinstance(attributes, dict) else {}
+            if isinstance(attributes, dict) and attributes:
+                clean_attrs = {
+                    str(k).strip(): str(v).strip()
+                    for k, v in attributes.items()
+                    if str(k).strip() and v not in (None, "") and str(v).strip()
+                }
+                if clean_attrs:
+                    variant["attributes"] = clean_attrs
             for key in ("sku", "stock_qty", "image"):
                 if item.get(key) is not None:
                     variant[key] = item[key]
+            weight = first_present(
+                item.get("approx_weight_kg"),
+                item.get("weight_kg"),
+                item.get("weight"),
+            )
+            if weight is not None:
+                variant["weight"] = weight
+            bundle_ranges = first_present(
+                item.get("quantity_ranges"),
+                item.get("bundle_prices"),
+                item.get("price_tiers"),
+            )
+            if isinstance(bundle_ranges, list) and bundle_ranges:
+                variant["bundle_prices"] = _extract_bundle_prices(
+                    {"quantity_ranges": bundle_ranges}
+                )
             price = first_present(item.get("sale_price"), item.get("regular_price"))
             if price is not None:
                 variant["price"] = price
@@ -1095,13 +1119,14 @@ def build_clean_description_html(
     images: list[str] | None = None,
     *,
     exclude_internal_key: Any | None = None,
+    variant_summary: dict[str, list[str]] | None = None,
     max_images: int = 20,
 ) -> str:
-    """Build readable, semantic, WCAG 2.2 AA product description HTML for TipTap/CN2BD."""
+    """Build templated, semantic, WCAG 2.2 AA product description HTML for TipTap/CN2BD."""
     parts: list[str] = []
     clean_title = " ".join(str(title or "").split()).strip() or "Product"
 
-    # 1. Overview paragraphs (strip _sdmap_ JSON & placeholder garbage)
+    # 1. Overview paragraphs & bullet highlights (strip _sdmap_ JSON & placeholder garbage)
     raw_text = _strip_sdmap_widgets(str(description_text or "")).strip()
     paragraphs = [
         re.sub(r"\s+", " ", p).strip()
@@ -1110,8 +1135,20 @@ def build_clean_description_html(
     ]
     if paragraphs:
         parts.append("<h2>Product Overview</h2>")
+        bullet_items: list[str] = []
+        prose_items: list[str] = []
         for para in paragraphs:
+            if re.match(r"^(?:[-*•·✓✔▪▸]|(?:\d+[.)]))\s+", para):
+                bullet_items.append(re.sub(r"^(?:[-*•·✓✔▪▸]|(?:\d+[.)]))\s+", "", para).strip())
+            else:
+                prose_items.append(para)
+        for para in prose_items:
             parts.append(f"<p>{html.escape(para, quote=False)}</p>")
+        if bullet_items:
+            parts.append("<h3>Highlights</h3><ul>")
+            for item in bullet_items:
+                parts.append(f"<li>{html.escape(item, quote=False)}</li>")
+            parts.append("</ul>")
 
     # 2. Key Specifications table (excludes internal IDs when filter provided)
     spec_rows: list[tuple[str, str]] = []
@@ -1134,7 +1171,24 @@ def build_clean_description_html(
             )
         parts.append("</tbody></table>")
 
-    # 3. Detail gallery images with descriptive alt text (HTTPS skybuybd/alicdn only)
+    # 3. Available variant options summary (grouped cleanly by attribute name)
+    if isinstance(variant_summary, dict):
+        option_rows = [
+            (str(group).strip(), [str(v).strip() for v in vals if str(v).strip()])
+            for group, vals in variant_summary.items()
+            if str(group).strip() and isinstance(vals, (list, tuple)) and any(str(v).strip() for v in vals)
+        ]
+        if option_rows:
+            parts.append("<h3>Available Options</h3><ul>")
+            for group, vals in option_rows:
+                joined = ", ".join(vals[:20]) + (f" (+{len(vals) - 20} more)" if len(vals) > 20 else "")
+                parts.append(
+                    f"<li><strong>{html.escape(group, quote=False)}:</strong> "
+                    f"{html.escape(joined, quote=False)}</li>"
+                )
+            parts.append("</ul>")
+
+    # 4. Detail gallery images with descriptive alt text (HTTPS skybuybd/alicdn only)
     safe_images: list[str] = []
     for raw_url in images or []:
         url = _safe_public_url(str(raw_url or "").strip())

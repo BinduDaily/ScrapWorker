@@ -1957,9 +1957,9 @@ def _variant_records(row: dict[str, str]) -> list[dict[str, Any]]:
     return records
 
 
-def _variant_form_rows(row: dict[str, str]) -> list[dict[str, str]]:
+def _variant_form_rows(row: dict[str, str]) -> list[dict[str, Any]]:
     records = _variant_records(row)
-    result = []
+    result: list[dict[str, Any]] = []
     ignored_keys = {
         _text(name)
         for name in (
@@ -1978,19 +1978,44 @@ def _variant_form_rows(row: dict[str, str]) -> list[dict[str, str]]:
             "unit price bdt",
             "selling price",
             "sale price",
+            "image",
+            "image url",
+            "image path",
+            "thumbnail",
+            "attributes",
+            "bundle prices",
+            "quantity ranges",
+            "price tiers",
+            "id",
+            "variant id",
+            "is active",
         )
     }
     for index, record in enumerate(records, start=1):
+        structured_attrs: dict[str, str] = {}
+        raw_attrs = record.get("attributes")
+        if isinstance(raw_attrs, dict):
+            for ak, av in raw_attrs.items():
+                ak_text = str(ak or "").strip()
+                av_text = _cell_text(av)
+                if ak_text and av_text:
+                    structured_attrs[ak_text] = av_text
+        if not structured_attrs:
+            for key, value in record.items():
+                norm_key = _text(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(key)))
+                if norm_key in ignored_keys or norm_key in {"name", "variant name", "title", "variant", "option", "value"}:
+                    continue
+                val_text = _cell_text(value)
+                if val_text and not isinstance(value, (dict, list)):
+                    structured_attrs[str(key).strip()] = val_text
         name = _mapping_value(
             record, "name", "variant name", "title", "variant", "option", "value"
         )
         if not name:
             name = " / ".join(
-                f"{key}: {_cell_text(value)}"
-                for key, value in record.items()
-                if _text(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(key)))
-                not in ignored_keys
-                and _cell_text(value)
+                f"{key}: {val}"
+                for key, val in structured_attrs.items()
+                if val
             )
         if not name:
             raise SyncError(f"SkyBuy variant {index} has no usable name or options.")
@@ -2008,6 +2033,44 @@ def _variant_form_rows(row: dict[str, str]) -> list[dict[str, str]]:
                 record, "selling price", "sale price", "unit price", "price"
             )
         )
+        raw_image = record.get("image") or record.get("image_path") or record.get("image_url") or ""
+        image_url = ""
+        if isinstance(raw_image, dict):
+            image_url = _mapping_value(raw_image, "url", "src", "large", "medium", "image")
+        elif isinstance(raw_image, str):
+            image_url = raw_image.strip()
+        if image_url and not image_url.lower().startswith("https://"):
+            if image_url.startswith("//"):
+                image_url = f"https:{image_url}"
+            else:
+                image_url = ""
+        raw_bundles = record.get("bundle_prices") or record.get("quantity_ranges") or []
+        bundle_prices: list[dict[str, str]] = []
+        if isinstance(raw_bundles, list):
+            for tier in raw_bundles:
+                if not isinstance(tier, dict):
+                    continue
+                min_qty = _cell_text(tier.get("min_qty") or tier.get("minimum_qty"))
+                max_qty = _cell_text(tier.get("max_qty"))
+                unit_p = money_value(
+                    _cell_text(
+                        tier.get("unit_price")
+                        or tier.get("unit_price_bdt")
+                        or tier.get("sale_price")
+                        or tier.get("regular_price")
+                        or tier.get("price")
+                    )
+                )
+                if min_qty and unit_p:
+                    bundle_prices.append(
+                        {
+                            "min_qty": min_qty,
+                            "max_qty": max_qty,
+                            "unit_price_bdt": unit_p,
+                            "customer_classification": "retail" if min_qty == "1" else "wholesale",
+                            "variant_sku": sku,
+                        }
+                    )
         result.append(
             {
                 "name": name,
@@ -2015,9 +2078,36 @@ def _variant_form_rows(row: dict[str, str]) -> list[dict[str, str]]:
                 "stock_qty": _numeric_value(stock),
                 "approx_weight_kg": weight,
                 "price_bdt": price,
+                "attributes": structured_attrs,
+                "image": image_url,
+                "bundle_prices": bundle_prices,
             }
         )
     return result
+
+
+def _variant_option_summary(row: dict[str, str]) -> dict[str, list[str]]:
+    """Collect ordered unique AttributeGroup -> [values] summary across product variants."""
+    summary: dict[str, list[str]] = {}
+    if not row.get("Variants"):
+        return summary
+    try:
+        variants = _variant_form_rows(row)
+    except SyncError:
+        return summary
+    for variant in variants:
+        attrs = variant.get("attributes") or {}
+        if not isinstance(attrs, dict):
+            continue
+        for group, value in attrs.items():
+            g = str(group or "").strip()
+            v = str(value or "").strip()
+            if not g or not v:
+                continue
+            bucket = summary.setdefault(g, [])
+            if v not in bucket:
+                bucket.append(v)
+    return summary
 
 
 def _scroll_to_center(driver: Any, element: Any) -> None:
@@ -2284,15 +2374,27 @@ def _bundle_price_rows(row: dict[str, str]) -> list[dict[str, str]]:
         )
         if not min_qty or not unit_price:
             continue
-        classification = "retail" if min_qty == "1" else "wholesale"
-        result.append(
-            {
-                "min_qty": min_qty,
-                "max_qty": max_qty,
-                "unit_price_bdt": unit_price,
-                "customer_classification": classification,
-            }
-        )
+        classification = str(tier.get("customer_classification") or "").strip().lower()
+        if classification not in {"retail", "wholesale", "vip"}:
+            classification = "retail" if min_qty == "1" else "wholesale"
+        variant_sku = _cell_text(tier.get("variant_sku") or tier.get("variant_target"))
+        entry: dict[str, str] = {
+            "min_qty": min_qty,
+            "max_qty": max_qty,
+            "unit_price_bdt": unit_price,
+            "customer_classification": classification,
+        }
+        if variant_sku:
+            entry["variant_sku"] = variant_sku
+        result.append(entry)
+    if row.get("Variants"):
+        try:
+            for variant in _variant_form_rows(row):
+                for v_tier in variant.get("bundle_prices") or []:
+                    if isinstance(v_tier, dict):
+                        result.append(dict(v_tier))
+        except SyncError:
+            pass
     return result
 
 
@@ -2366,7 +2468,7 @@ def _fill_specifications(
             _set_control_value(values[index], value)
 
 
-def _variant_livewire_payload(variants: list[dict[str, str]]) -> dict[str, dict[str, Any]]:
+def _variant_livewire_payload(variants: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     payload: dict[str, dict[str, Any]] = {}
     for index, variant in enumerate(variants, start=1):
         stock_raw = str(variant.get("stock_qty") or "").strip()
@@ -2384,14 +2486,140 @@ def _variant_livewire_payload(variants: list[dict[str, str]]) -> dict[str, dict[
             price_val: float | None = float(price_raw) if price_raw else None
         except ValueError:
             price_val = None
-        payload[f"v-{index}"] = {
+        entry: dict[str, Any] = {
             "name": str(variant.get("name") or "").strip(),
             "sku": str(variant.get("sku") or "").strip(),
             "unit_price_bdt": price_val,
             "stock_qty": stock_val,
             "approx_weight_kg": weight_val,
         }
+        attrs = variant.get("attributes")
+        if isinstance(attrs, dict) and attrs:
+            entry["attributes_json"] = {"attributes": dict(attrs)}
+        payload[f"v-{index}"] = entry
     return payload
+
+
+def _upload_variant_images(
+    driver: Any,
+    variants: list[dict[str, Any]],
+    folder: Path,
+    timeout: float,
+    By: Any,
+    StaleElementReferenceException: Any,
+    WebDriverWait: Any,
+    TimeoutException: Any,
+) -> int:
+    """Download unique variant images in parallel and upload to matching image_path inputs."""
+    urls_needed = list(
+        dict.fromkeys(
+            str(v.get("image") or "").strip()
+            for v in variants
+            if str(v.get("image") or "").strip().lower().startswith("https://")
+        )
+    )
+    if not urls_needed:
+        return 0
+    inputs = driver.find_elements(
+        By.CSS_SELECTOR,
+        "input[id^='form.variants.'][id$='.image_path'] input[type='file'], "
+        "[id^='form.variants.'][id$='.image_path'] input[type='file']",
+    )
+    if not inputs:
+        return 0
+    downloaded: dict[str, Path] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {
+            url: pool.submit(download_image, url, folder, timeout, idx)
+            for idx, url in enumerate(urls_needed, start=101)
+        }
+        for url, fut in futures.items():
+            try:
+                downloaded[url] = fut.result()
+            except Exception as exc:
+                print(f"Warning: Could not download variant image {url}: {exc}")
+    uploaded = 0
+    for idx, variant in enumerate(variants):
+        url = str(variant.get("image") or "").strip()
+        local_path = downloaded.get(url)
+        if local_path is None:
+            continue
+        sku_key = str(variant.get("sku") or "").strip()
+        row_inputs = driver.find_elements(
+            By.CSS_SELECTOR,
+            f"[id^='form.variants.v-{idx + 1}.image_path'] input[type='file'], "
+            "input[type='file'][id*='variants']",
+        )
+        target = row_inputs[0] if row_inputs else (inputs[idx] if idx < len(inputs) else None)
+        if target is None:
+            continue
+        try:
+            target.send_keys(str(local_path))
+            uploaded += 1
+        except (StaleElementReferenceException, Exception) as exc:
+            print(f"Warning: Variant image upload skipped for {sku_key}: {exc}")
+    if uploaded:
+        print(f"Info: Uploaded {uploaded} variant image(s).")
+    return uploaded
+
+
+def _sync_prices_via_livewire(
+    driver: Any,
+    tiers: list[dict[str, str]],
+    WebDriverWait: Any,
+    TimeoutException: Any,
+) -> bool:
+    """Bulk-write product & per-variant bundle price tiers into Livewire data.prices."""
+    execute = getattr(driver, "execute_script", None)
+    if not callable(execute):
+        return False
+    payload: dict[str, dict[str, Any]] = {}
+    for index, tier in enumerate(tiers, start=1):
+        try:
+            min_qty = int(float(tier.get("min_qty") or 1))
+        except ValueError:
+            continue
+        max_raw = str(tier.get("max_qty") or "").strip()
+        try:
+            max_qty = int(float(max_raw)) if max_raw else None
+        except ValueError:
+            max_qty = None
+        try:
+            price = float(tier.get("unit_price_bdt") or 0)
+        except ValueError:
+            continue
+        payload[f"p-{index}"] = {
+            "product_variant_id": None,
+            "variant_target": tier.get("variant_sku") or None,
+            "min_qty": min_qty,
+            "max_qty": max_qty,
+            "unit_price_bdt": price,
+            "customer_classification": tier.get("customer_classification") or "wholesale",
+            "is_active": True,
+        }
+    try:
+        started = execute(
+            "const rows = arguments[0];"
+            "const comps = window.Livewire && typeof window.Livewire.all === 'function'"
+            "  ? window.Livewire.all() : [];"
+            "const comp = comps.find(c => c && c.$wire && c.$wire.data && 'prices' in c.$wire.data);"
+            "if (!comp) return false;"
+            "window.__scrapyPricesDone = false;"
+            "comp.$wire.set('data.prices', rows, false);"
+            "Promise.resolve(comp.$wire.$refresh())"
+            "  .then(() => { window.__scrapyPricesDone = true; })"
+            "  .catch(() => { window.__scrapyPricesDone = true; });"
+            "return true;",
+            payload,
+        )
+        if started is not True:
+            return False
+        WebDriverWait(driver, 20).until(
+            lambda d: d.execute_script("return window.__scrapyPricesDone === true;")
+        )
+        return True
+    except (TimeoutException, Exception):
+        return False
 
 
 def _sync_variants_via_livewire(
@@ -2494,7 +2722,7 @@ def _fill_variants(
     for index, variant in enumerate(variants):
         prefix = name_fields[index].get_attribute("id").rsplit(".", 1)[0]
         for suffix, value in variant.items():
-            if not value:
+            if suffix in {"attributes", "image", "bundle_prices"} or not value or not isinstance(value, str):
                 continue
             field_suffixes = {
                 "price_bdt": (
@@ -2625,6 +2853,10 @@ def _fill_bundle_prices(
     tiers = _bundle_price_rows(row)
     if not tiers:
         _remove_unused_wholesale_rows(driver, By, WebDriverWait, TimeoutException)
+        return
+    if _sync_prices_via_livewire(driver, tiers, WebDriverWait, TimeoutException):
+        v_count = sum(1 for t in tiers if t.get("variant_sku"))
+        print(f"Info: Synced {len(tiers)} price tier(s) ({v_count} variant-specific).")
         return
     row_selector = "input[id^='form.prices.'][id$='.min_qty']"
     container = _resize_repeater(
@@ -3001,6 +3233,155 @@ def _ensure_shop(
     return name
 
 
+def _ensure_brand(
+    driver: Any,
+    brand_name: str,
+    owner_url: str,
+    seen_brands: set[str],
+    parts: tuple[Any, ...],
+) -> str:
+    """Check CN2BD /brands for an existing brand; create if missing (graceful on legacy sites)."""
+    name = str(brand_name or "").strip()
+    if not name:
+        return ""
+    cache_key = name.casefold()
+    if cache_key in seen_brands:
+        return name
+
+    _, By, Select, StaleElementReferenceException, TimeoutException, _, WebDriverWait = parts
+    brands_url = f"{owner_url}/brands"
+    try:
+        driver.get(brands_url)
+        cur = str(getattr(driver, "current_url", "") or "").lower()
+        title = str(getattr(driver, "title", "") or "").lower()
+        if "/login" in cur:
+            raise SyncError("CN2BD session expired (redirected to the login page).")
+        if "404" in title or "not found" in title:
+            return ""
+        found = _search_index(
+            driver,
+            brands_url,
+            name,
+            By,
+            StaleElementReferenceException,
+            WebDriverWait,
+            TimeoutException,
+        )
+    except SyncError as error:
+        low = _text(str(error))
+        if "session expired" in low:
+            raise
+        if "multiple exact records" in low:
+            seen_brands.add(cache_key)
+            return name
+        if "404" in low or "not found" in low or "could not find" in low:
+            return ""
+        print(f"Info: Brand check for {name!r} was inconclusive: {error}")
+        return name
+
+    if found:
+        print(f"Using existing CN2BD brand: {name}.")
+        seen_brands.add(cache_key)
+        return name
+
+    print(f"Creating CN2BD brand: {name}")
+    try:
+        driver.get(f"{brands_url}/create")
+        _set_field_id(
+            driver, "form.name", name, By, Select, required=True,
+            WebDriverWait=WebDriverWait, TimeoutException=TimeoutException,
+        )
+        _submit_form(
+            driver, By, WebDriverWait, TimeoutException, StaleElementReferenceException
+        )
+        print(f"Created CN2BD brand: {name}.")
+        seen_brands.add(cache_key)
+        return name
+    except SyncError as error:
+        print(f"Warning: Could not create CN2BD brand {name!r}: {error}")
+        return ""
+
+
+def _ensure_attribute_groups(
+    driver: Any,
+    row: dict[str, str],
+    owner_url: str,
+    seen_groups: dict[str, set[str]],
+    parts: tuple[Any, ...],
+) -> None:
+    """Create missing Attribute Groups & Values on /owner/attribute-groups if supported."""
+    summary = _variant_option_summary(row)
+    if not summary or "__unsupported__" in seen_groups:
+        return
+
+    _, By, Select, StaleElementReferenceException, TimeoutException, _, WebDriverWait = parts
+    groups_url = f"{owner_url}/attribute-groups"
+    for group_name, values in summary.items():
+        gkey = group_name.casefold()
+        existing_vals = seen_groups.get(gkey)
+        missing_vals = [v for v in values if not existing_vals or v.casefold() not in existing_vals]
+        if existing_vals is not None and not missing_vals:
+            continue
+        try:
+            if existing_vals is None:
+                driver.get(groups_url)
+                title = str(getattr(driver, "title", "") or "").lower()
+                if "/login" in str(getattr(driver, "current_url", "") or "").lower():
+                    raise SyncError("CN2BD session expired (redirected to the login page).")
+                if "404" in title or "not found" in title:
+                    seen_groups["__unsupported__"] = set()
+                    return
+                found = _search_index(
+                    driver,
+                    groups_url,
+                    group_name,
+                    By,
+                    StaleElementReferenceException,
+                    WebDriverWait,
+                    TimeoutException,
+                )
+                if found:
+                    seen_groups[gkey] = {v.casefold() for v in values}
+                    continue
+                print(f"Creating CN2BD attribute group: {group_name} ({len(values)} values)")
+                driver.get(f"{groups_url}/create")
+                _set_field_id(
+                    driver, "form.name", group_name, By, Select, required=True,
+                    WebDriverWait=WebDriverWait, TimeoutException=TimeoutException,
+                )
+                display_type = "color" if gkey in {"color", "colour"} else "select"
+                try:
+                    execute = getattr(driver, "execute_script", None)
+                    if callable(execute):
+                        execute(
+                            "const comp = (window.Livewire?.all() || []).find(c => c?.$wire?.data && 'values' in c.$wire.data);"
+                            "if (!comp) return false;"
+                            "comp.$wire.set('data.display_type', arguments[0], false);"
+                            "const vals = {};"
+                            "arguments[1].forEach((v, i) => {"
+                            "  vals['av-' + (i + 1)] = {value: v, slug: '', color_hex: null, is_active: true};"
+                            "});"
+                            "comp.$wire.set('data.values', vals, false);"
+                            "return true;",
+                            display_type,
+                            values[:80],
+                        )
+                except Exception:
+                    pass
+                _submit_form(
+                    driver, By, WebDriverWait, TimeoutException, StaleElementReferenceException
+                )
+                seen_groups[gkey] = {v.casefold() for v in values}
+        except SyncError as error:
+            low = _text(str(error))
+            if "session expired" in low:
+                raise
+            if "404" in low or "not found" in low or "could not find" in low:
+                seen_groups["__unsupported__"] = set()
+                return
+            print(f"Info: Attribute group {group_name!r} sync skipped: {error}")
+
+
 def _create_product(
     driver: Any,
     row: dict[str, str],
@@ -3089,6 +3470,7 @@ def _create_product(
                         specs_obj if isinstance(specs_obj, dict) else None,
                         desc_imgs,
                         exclude_internal_key=exclude_fn,
+                        variant_summary=_variant_option_summary(row),
                     )
                     if rebuilt:
                         values["form.description"] = rebuilt
@@ -3191,6 +3573,25 @@ def _create_product(
                     WebDriverWait,
                     TimeoutException,
                 )
+            if _field_mapping_mod.is_field_enabled(field_mapping, "form.brand") and values.get("form.brand"):
+                try:
+                    brand_selects = driver.find_elements(By.ID, "form.brand_id")
+                except Exception:
+                    brand_selects = []
+                if brand_selects:
+                    step = "selecting the brand"
+                    try:
+                        _select_id_option(
+                            driver,
+                            "form.brand_id",
+                            values["form.brand"],
+                            By,
+                            parts[2],
+                            WebDriverWait,
+                            TimeoutException,
+                        )
+                    except SyncError as brand_err:
+                        print(f"Warning: Could not select CN2BD brand {values['form.brand']!r}: {brand_err}")
             if _field_mapping_mod.is_field_enabled(field_mapping, "form.specifications"):
                 step = "filling specifications"
                 print(f"Info: Filling specifications for {row['SKU']}...")
@@ -3198,16 +3599,29 @@ def _create_product(
                     driver, row, By, WebDriverWait, TimeoutException,
                     field_mapping=field_mapping,
                 )
+            if _field_mapping_mod.is_field_enabled(field_mapping, "form.variants"):
+                step = "filling variants"
+                _fill_variants(
+                    driver, row, By, WebDriverWait, TimeoutException
+                )
+                try:
+                    _upload_variant_images(
+                        driver,
+                        _variant_form_rows(row),
+                        Path(directory),
+                        timeout,
+                        By,
+                        StaleElementReferenceException,
+                        WebDriverWait,
+                        TimeoutException,
+                    )
+                except Exception as vimg_err:
+                    print(f"Warning: Variant image upload skipped: {vimg_err}")
             if _field_mapping_mod.is_field_enabled(field_mapping, "form.prices"):
                 step = "filling wholesale bundle prices"
                 print(f"Info: Filling bundle prices for {row['SKU']}...")
                 _fill_bundle_prices(
                     driver, row, By, parts[2], WebDriverWait, TimeoutException
-                )
-            if _field_mapping_mod.is_field_enabled(field_mapping, "form.variants"):
-                step = "filling variants"
-                _fill_variants(
-                    driver, row, By, WebDriverWait, TimeoutException
                 )
             if _field_mapping_mod.is_field_enabled(field_mapping, "form.images"):
                 step = "uploading images"
@@ -3412,6 +3826,8 @@ def run_sync(
 
         seen_categories: set[tuple[str, str | None]] = set()
         seen_shops: set[str] = set()
+        seen_brands: set[str] = set()
+        seen_attr_groups: dict[str, set[str]] = {}
         active_mapping = (
             _field_mapping_mod.validate_mapping(field_mapping)
             if field_mapping is not None
@@ -3472,6 +3888,22 @@ def run_sync(
                         seen_shops,
                         parts,
                         auto_create=bool(active_mapping.get("auto_create_shop", True)),
+                    )
+                if _field_mapping_mod.is_field_enabled(active_mapping, "form.brand") and row.get("Brand", "").strip():
+                    _ensure_brand(
+                        driver,
+                        row.get("Brand", "").strip(),
+                        active_owner_url,
+                        seen_brands,
+                        parts,
+                    )
+                if _field_mapping_mod.is_field_enabled(active_mapping, "form.variants") and row.get("Variants"):
+                    _ensure_attribute_groups(
+                        driver,
+                        row,
+                        active_owner_url,
+                        seen_attr_groups,
+                        parts,
                     )
                 path = category_path(row["Category"], keyword)
                 category, created_for_product = _ensure_category_path(
