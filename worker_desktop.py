@@ -2115,42 +2115,92 @@ class WorkerDesktopWindow(ttk.Window):
         self._show_message(f"Fetching details for {len(codes)} selected product(s)…")
         self._refresh()
 
+    def _format_product_label(
+        self, code: str, items_by_code: dict[str, dict[str, Any]] | None = None
+    ) -> str:
+        rec = self._uploaded_history.get(code, {})
+        item = (items_by_code or {}).get(code) or self._upload_queue.get(code) or {}
+        sku = str(rec.get("sku") or item.get("sku") or f"PRD-{code}").strip()
+        raw_title = str(item.get("title") or rec.get("title") or "").strip()
+        short_title = " ".join(raw_title.split())
+        if len(short_title) > 46:
+            short_title = short_title[:45].rstrip() + "…"
+        return f"{sku} — {short_title}" if short_title else sku
+
+    def _format_history_product_list(
+        self,
+        codes: list[str],
+        items_by_code: dict[str, dict[str, Any]] | None = None,
+        *,
+        limit: int = 8,
+    ) -> str:
+        lines: list[str] = []
+        for idx, code in enumerate(codes[:limit], start=1):
+            rec = self._uploaded_history.get(code, {})
+            st = str(rec.get("status", "created"))
+            tag = "Uploaded" if st == "created" else "Exists on CN2BD"
+            when = str(rec.get("uploaded_at", ""))[:16]
+            label = self._format_product_label(code, items_by_code)
+            suffix = f" ({when})" if when else ""
+            lines.append(f"  {idx}. [{tag}] {label}{suffix}")
+        remaining = len(codes) - limit
+        if remaining > 0:
+            lines.append(f"  … and {remaining} more product(s)")
+        return "\n".join(lines)
+
     def _add_selected_to_queue(self) -> None:
         selected = self._selected_codes("fetched")
-        try:
-            create_limit = self._read_limit(self.create_number, "Create number")
-        except ValueError as error:
-            self._show_message(str(error))
-            return
         preview_by_code = {
             str(item["code"]): item for item in self.controller.fetched_previews()
         }
-        already_uploaded = [c for c in selected if c in self._uploaded_history]
-        if already_uploaded and not messagebox.askyesno(
-            "Already uploaded products",
-            f"{len(already_uploaded)} selected product(s) are already in your uploaded history.\n"
-            "Add them to the queue anyway?",
-            parent=self,
-        ):
-            selected = [c for c in selected if c not in self._uploaded_history]
-        available = max(0, create_limit - len(self._upload_queue))
+        already_queued = [c for c in selected if c in self._upload_queue]
+        new_selected = [c for c in selected if c not in self._upload_queue]
+        if not new_selected:
+            if already_queued:
+                summary = self._format_product_label(already_queued[0], preview_by_code)
+                extra = f" (+{len(already_queued) - 1} more)" if len(already_queued) > 1 else ""
+                self._show_message(f"Already in queue: {summary}{extra}")
+            else:
+                self._show_message("Select fetched products to add to the queue.")
+            self._update_buttons()
+            return
+        already_in_history = [c for c in new_selected if c in self._uploaded_history]
+        if already_in_history:
+            listing = self._format_history_product_list(already_in_history, preview_by_code)
+            header = (
+                "This new product is already in your local history:\n\n"
+                if len(already_in_history) == 1
+                else f"These {len(already_in_history)} new products are already in your local history:\n\n"
+            )
+            if not messagebox.askyesno(
+                "Previously processed product(s)",
+                f"{header}{listing}\n\n"
+                "Click Yes to add them to the queue anyway (e.g. if removed from CN2BD).\n"
+                "Click No to add only the remaining fresh product(s).",
+                parent=self,
+            ):
+                new_selected = [c for c in new_selected if c not in self._uploaded_history]
         added = []
-        for code in selected:
-            if code in self._upload_queue or available <= 0:
-                continue
+        for code in new_selected:
             item = preview_by_code.get(code)
             if item is not None:
                 self._upload_queue[code] = item
                 added.append(code)
-                available -= 1
         self._selected["queue"] = set(added)
         self._signatures.pop("queue", None)
         self.workspace_tabs.select(2)
         self._render_table("queue")
         if added:
-            self._show_message(f"Added {len(added)} product(s) to the upload queue.")
+            note = f" (skipped {len(already_queued)} already queued)" if already_queued else ""
+            self._show_message(
+                f"Added {len(added)} product(s) to the upload queue pipeline{note}."
+            )
+        elif already_in_history:
+            first_label = self._format_product_label(already_in_history[0], preview_by_code)
+            extra = f" (+{len(already_in_history) - 1} more)" if len(already_in_history) > 1 else ""
+            self._show_message(f"Skipped history item(s): {first_label}{extra}")
         else:
-            self._show_message("Select fetched products; the queue may be full.")
+            self._show_message("Select fetched products not already in the queue.")
         self._update_buttons()
 
     def _remove_selected_from_queue(self) -> None:
@@ -2205,6 +2255,31 @@ class WorkerDesktopWindow(ttk.Window):
         if bool(username) != bool(password):
             self._show_message("Enter both CN2BD username and password, or leave both blank.")
             return
+        already_in_history = [c for c in codes if c in self._uploaded_history]
+        if already_in_history:
+            preview_by_code = {
+                str(item["code"]): item for item in self.controller.fetched_previews()
+            }
+            listing = self._format_history_product_list(already_in_history, preview_by_code)
+            header = (
+                "This product was processed earlier:\n\n"
+                if len(already_in_history) == 1
+                else f"These {len(already_in_history)} products were processed earlier:\n\n"
+            )
+            if not messagebox.askyesno(
+                "Previously processed product(s)",
+                f"{header}{listing}\n\n"
+                "If deleted from CN2BD, click Yes to continue.\n"
+                "Scrapy will check CN2BD live by slug, then title, before filling any form.\n\n"
+                "Click No to skip them.",
+                parent=self,
+            ):
+                codes = [c for c in codes if c not in self._uploaded_history]
+                if not codes:
+                    first_label = self._format_product_label(already_in_history[0], preview_by_code)
+                    extra = f" (+{len(already_in_history) - 1} more)" if len(already_in_history) > 1 else ""
+                    self._show_message(f"Upload cancelled — skipped: {first_label}{extra}")
+                    return
         try:
             create_limit = self._read_limit(self.create_number, "Create number")
             if self._sku_settings_error and self.sku_mode.get() == "generate":
@@ -2266,9 +2341,11 @@ class WorkerDesktopWindow(ttk.Window):
                 maximum = self._read_limit(self.fetch_number, "Fetch number")
                 eligible = items
             elif key == "fetched":
-                create_limit = self._read_limit(self.create_number, "Create number")
-                maximum = max(0, create_limit - len(self._upload_queue))
-                eligible = items
+                eligible = [
+                    item for item in items
+                    if str(item["code"]) not in self._upload_queue
+                ]
+                maximum = len(eligible)
             else:
                 outcomes = self.controller.status()["upload_outcomes"]
                 eligible = [
@@ -2755,23 +2832,31 @@ class WorkerDesktopWindow(ttk.Window):
         limits_valid = fetch_limit > 0 and create_limit > 0
         self.fetch_button.configure(
             state="normal"
-            if not busy and limits_valid and state == "results" and 0 < len(selected_results) <= fetch_limit
+            if (
+                not busy
+                and limits_valid
+                and bool(self._items["results"])
+                and 0 < len(selected_results) <= fetch_limit
+            )
             else "disabled"
         )
         self.search_button.configure(state="disabled" if busy else "normal")
         self.add_queue_button.configure(
             state="normal"
             if (
-                not busy
-                and limits_valid
-                and state == "fetched"
-                and selected_fetched
-                and len(self._upload_queue) < create_limit
+                bool(self._items["fetched"])
+                and bool(selected_fetched)
             )
             else "disabled"
         )
+        running_selected = any(
+            status["upload_outcomes"].get(code) == "running"
+            for code in selected_queue
+        )
         self.remove_queue_button.configure(
-            state="normal" if not busy and selected_queue else "disabled"
+            state="normal"
+            if selected_queue and not (state == "running" and running_selected)
+            else "disabled"
         )
         if self.clear_queue_button is not None:
             self.clear_queue_button.configure(
@@ -2790,7 +2875,6 @@ class WorkerDesktopWindow(ttk.Window):
                 and limits_valid
                 and state in {"fetched", "failed", "stopped", "completed"}
                 and 0 < len(selected_queue) <= create_limit
-                and create_limit <= fetch_limit
                 and not processed_selected
             )
             else "disabled"
@@ -2805,9 +2889,8 @@ class WorkerDesktopWindow(ttk.Window):
             if (
                 not busy
                 and limits_valid
-                and state in {"failed", "stopped"}
-                and retryable
-                and len(retryable) <= create_limit
+                and state in {"failed", "stopped", "completed"}
+                and bool(retryable)
             )
             else "disabled"
         )
@@ -2815,10 +2898,6 @@ class WorkerDesktopWindow(ttk.Window):
         self.stop_button.configure(state="normal" if state == "running" else "disabled")
         has_tables = any(self._items[key] for key in self._items)
         self.reset_button.configure(state="normal" if not busy and has_tables else "disabled")
-        if state == "fetched":
-            self.fetch_button.configure(
-                state="disabled"
-            )
 
     @staticmethod
     def _safe_limit(variable: tk.IntVar, default: int) -> int:

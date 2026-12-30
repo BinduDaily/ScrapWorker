@@ -1,289 +1,820 @@
-[2026-12-28T17:52:42+06:00] Upload worker failed; exit code 1.
-[2026-12-28T17:53:16+06:00] Upload worker failed; exit code 1.
-[2026-12-28T17:53:28+06:00] Standalone worker failed
-Error: Timed out waiting for a visible search field inside the CN2BD table at https://cn2bd.com/owner/categories.
-[2026-12-28T17:57:37+06:00] Upload worker failed; exit code 1.
+[2026-12-29T18:43:15+06:00] Upload worker failed; exit code 1.
+Fetched 10 products from SkyBuy.
+Error: CN2BD browser automation failed: Message: invalid session id: session deleted as the browser has closed the connection
+from disconnected: not connected to DevTools
+  (Session info: chrome=158.0.8127.107); For documentation on this error, please visit: https://www.selenium.dev/documentation/webdriver/troubleshooting/errors#invalidsessionidexception
+Stacktrace:
+#0 0x5768a3fd587a <unknown>
+#1 0x5768a37c0f75 <unknown>
+#2 0x5768a37afc0e <unknown>
+#3 0x5768a37cc13e <unknown>
+#4 0x5768a3829c08 <unknown>
+#5 0x5768a383e323 <unknown>
+#6 0x5768a37f9147 <unknown>
+#7 0x5768a37f845e <unknown>
+#8 0x5768a37f8f31 <unknown>
+#9 0x5768a3f971ac <unknown>
+#10 0x5768a3f959eb <unknown>
+#11 0x5768a3f806d8 <unknown>
+#12 0x5768a3f9661a <unknown>
+#13 0x5768a3f68fb9 <unknown>
+#14 0x5768a3fbeff8 <unknown>
+#15 0x5768a3fbf195 <unknown>
+#16 0x5768a3fd4142 <unknown>
+#17 0x764ad28a3f1a <unknown>
+#18 0x764ad293774c <unknown>
+[2026-12-29T19:05:52+06:00] Upload worker stopped; exit code 1.
+Fetched 10 products from SkyBuy.
+Checking CN2BD SKU: PRD-973453133323
+Checking CN2BD category: Student leather shoes
+Using existing CN2BD category: Student leather shoes (existing parent retained).
+Checking CN2BD category: School shoes
+Using existing CN2BD category: School shoes (existing parent retained).
+Creating product: PRD-973453133323 - Girls' School Shoes 2026 Spring New Fashion Small Girls' Leather Shoes Children's Princess Leather Shoes for Older Children School Shoes
+Info: SkyBuy description for SKU PRD-973453133323 contains no readable text; copying its rich HTML/images to CN2BD.
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 39 variant(s) on PRD-973453133323.
+Uploaded product image 1/5 for PRD-973453133323.
+Uploaded product image 2/5 for PRD-973453133323.
+Uploaded product image 3/5 for PRD-973453133323.
+Uploaded product image 4/5 for PRD-973453133323.
+Uploaded product image 5/5 for PRD-973453133323.
+Created product: PRD-973453133323
+Product outcome: PRD-973453133323 | created
+Checking CN2BD SKU: PRD-677863991230
+Creating product: PRD-677863991230 - Girls' Leather Shoes, Children's Flower Girl Shoes, Student Black Flats, Ceremonial Shoes, School Shoes, Velcro Low-Heeled School Style Shoes
+Info: SkyBuy description for SKU PRD-677863991230 contains no readable text; copying its rich HTML/images to CN2BD.
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 153 variant(s) on PRD-677863991230.
+Uploaded product image 1/5 for PRD-677863991230.
+Uploaded product image 2/5 for PRD-677863991230.
+Uploaded product image 3/5 for PRD-677863991230.
+Uploaded product image 4/5 for PRD-677863991230.
+Uploaded product image 5/5 for PRD-677863991230.
+Created product: PRD-677863991230
+Product outcome: PRD-677863991230 | created
+Checking CN2BD SKU: PRD-718837248757
+Checking CN2BD category: Children's leather shoes
+Using existing CN2BD category: Children's leather shoes (existing parent retained).
+Checking CN2BD category: School shoes
+Using existing CN2BD category: School shoes (existing parent retained).
+Creating product: PRD-718837248757 - Boys' Black Patent Leather Shoes, Flower Girls' Children's Dress Shoes, Primary School and Middle School Performance Shoes, Foreign Trade Cross-Border
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 783, in urlopen
+    response = self._make_request(
+        conn,
+    ...<10 lines>...
+        **response_kw,
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 540, in _make_request
+    response = conn.getresponse()
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connection.py", line 664, in getresponse
+    httplib_response = super().getresponse()
+  File "/usr/lib/python3.14/http/client.py", line 1459, in getresponse
+    response.begin()
+    ~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 336, in begin
+    version, status, reason = self._read_status()
+                              ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 305, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+                             " response")
+http.client.RemoteDisconnected: Remote end closed connection without response
+During handling of the above exception, another exception occurred:
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 3215, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 3194, in main
+    run_sync(rows, args.keyword, args.timeout, **sync_options)
+    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 2960, in run_sync
+    _create_product(driver, row, category, timeout, parts)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 2727, in _create_product
+    _fill_variants(
+    ~~~~~~~~~~~~~~^
+        driver, row, By, WebDriverWait, TimeoutException
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 2250, in _fill_variants
+    container = _resize_repeater(
+        driver,
+    ...<6 lines>...
+        TimeoutException,
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1993, in _resize_repeater
+    button = _repeater_add_button(container, add_label, By)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1942, in _repeater_add_button
+    button = next(
+        (
+    ...<4 lines>...
+        None,
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1946, in <genexpr>
+    if item.is_displayed() and _text(item.text) == _text(label)
+       ~~~~~~~~~~~~~~~~~^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webelement.py", line 309, in is_displayed
+    return self.parent.execute_script(f"/* isDisplayed */return ({isDisplayed_js}).apply(null, arguments);", self)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webdriver.py", line 680, in execute_script
+    return self.execute(command, {"script": script, "args": converted_args})["value"]
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webdriver.py", line 566, in execute
+    response = cast(RemoteConnection, self.command_executor).execute(driver_command, params)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/remote_connection.py", line 435, in execute
+    return self._request(command_info[0], url, body=data)
+           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/remote_connection.py", line 459, in _request
+    response = self._conn.request(method, url, body=body, headers=headers, timeout=self._client_config.timeout)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/_request_methods.py", line 143, in request
+    return self.request_encode_body(
+           ~~~~~~~~~~~~~~~~~~~~~~~~^
+        method, url, fields=fields, headers=headers, **urlopen_kw
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/_request_methods.py", line 278, in request_encode_body
+    return self.urlopen(method, url, **extra_kw)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/poolmanager.py", line 472, in urlopen
+    response = conn.urlopen(method, u.request_uri, **kw)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 837, in urlopen
+    retries = retries.increment(
+        method, url, error=new_e, _pool=self, _stacktrace=sys.exc_info()[2]
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/util/retry.py", line 519, in increment
+    raise reraise(type(error), error, _stacktrace)
+          ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/util/util.py", line 38, in reraise
+    raise value.with_traceback(tb)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 783, in urlopen
+    response = self._make_request(
+        conn,
+    ...<10 lines>...
+        **response_kw,
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 540, in _make_request
+    response = conn.getresponse()
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connection.py", line 664, in getresponse
+    httplib_response = super().getresponse()
+  File "/usr/lib/python3.14/http/client.py", line 1459, in getresponse
+    response.begin()
+    ~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 336, in begin
+    version, status, reason = self._read_status()
+                              ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 305, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+                             " response")
+urllib3.exceptions.ProtocolError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))
+[2026-12-29T19:07:02+06:00] Product upload failed for PRD-718837248757
+SyncError: CN2BD search timed out without a verifiable match or empty state for "Children's leather shoes"; refusing to assume it is missing.
+[2026-12-29T19:07:28+06:00] Product upload failed for PRD-1068509268680
+SyncError: CN2BD search timed out without a verifiable match or empty state for "Children's leather shoes"; refusing to assume it is missing.
+[2026-12-29T19:07:55+06:00] Product upload failed for PRD-662157298690
+SyncError: CN2BD search timed out without a verifiable match or empty state for "Children's leather shoes"; refusing to assume it is missing.
+[2026-12-29T19:08:22+06:00] Product upload failed for PRD-1066988497598
+SyncError: CN2BD search timed out without a verifiable match or empty state for 'Student leather shoes'; refusing to assume it is missing.
+[2026-12-29T19:10:59+06:00] Product upload failed for PRD-885397286672
+SyncError: CN2BD description does not match the complete SkyBuy description (text characters 355/356, images 18/18, image URLs match True, links 0/0).
+[2026-12-29T19:13:12+06:00] Product upload failed for PRD-1053068820586
+SyncError: CN2BD did not confirm upload of 'product-image-1.jpg': No upload-complete notification appeared.
+[2026-12-29T19:13:38+06:00] Product upload failed for PRD-1050194466164
+SyncError: CN2BD search timed out without a verifiable match or empty state for 'PRD-1050194466164'; refusing to assume it is missing.
+[2026-12-29T19:13:44+06:00] Upload worker stopped; exit code 1.
+Fetched 8 products from SkyBuy.
+Checking CN2BD SKU: PRD-718837248757
+Checking CN2BD category: Children's leather shoes
+Error: Product SKU PRD-718837248757 failed: SyncError: CN2BD search timed out without a verifiable match or empty state for "Children's leather shoes"; refusing to assume it is missing.
+Product outcome: PRD-718837248757 | failed | SyncError: CN2BD search timed out without a verifiable match or empty state for "Children's leather shoes"; refusing to assume it is missing.
+Checking CN2BD SKU: PRD-1068509268680
+Checking CN2BD category: Children's leather shoes
+Error: Product SKU PRD-1068509268680 failed: SyncError: CN2BD search timed out without a verifiable match or empty state for "Children's leather shoes"; refusing to assume it is missing.
+Product outcome: PRD-1068509268680 | failed | SyncError: CN2BD search timed out without a verifiable match or empty state for "Children's leather shoes"; refusing to assume it is missing.
+Checking CN2BD SKU: PRD-662157298690
+Checking CN2BD category: Children's leather shoes
+Error: Product SKU PRD-662157298690 failed: SyncError: CN2BD search timed out without a verifiable match or empty state for "Children's leather shoes"; refusing to assume it is missing.
+Product outcome: PRD-662157298690 | failed | SyncError: CN2BD search timed out without a verifiable match or empty state for "Children's leather shoes"; refusing to assume it is missing.
+Checking CN2BD SKU: PRD-1066988497598
+Checking CN2BD category: Student leather shoes
+Error: Product SKU PRD-1066988497598 failed: SyncError: CN2BD search timed out without a verifiable match or empty state for 'Student leather shoes'; refusing to assume it is missing.
+Product outcome: PRD-1066988497598 | failed | SyncError: CN2BD search timed out without a verifiable match or empty state for 'Student leather shoes'; refusing to assume it is missing.
+Checking CN2BD SKU: PRD-885397286672
+Checking CN2BD category: Children's leather shoes
+Using existing CN2BD category: Children's leather shoes (existing parent retained).
+Checking CN2BD category: School shoes
+Using existing CN2BD category: School shoes (existing parent retained).
+Creating product: PRD-885397286672 - Girls' Small Leather Shoes Spring & Fall 2025 New Versatile Princess Shoes Black Loafers Preppy Kidsren's Shoes Mary Jane
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 24 variant(s) on PRD-885397286672.
+Uploaded product image 1/5 for PRD-885397286672.
+Uploaded product image 2/5 for PRD-885397286672.
+Uploaded product image 3/5 for PRD-885397286672.
+Uploaded product image 4/5 for PRD-885397286672.
+Uploaded product image 5/5 for PRD-885397286672.
+Error: Product SKU PRD-885397286672 failed: SyncError: CN2BD description does not match the complete SkyBuy description (text characters 355/356, images 18/18, image URLs match True, links 0/0).
+Product outcome: PRD-885397286672 | failed | SyncError: CN2BD description does not match the complete SkyBuy description (text characters 355/356, images 18/18, image URLs match True, links 0/0).
+Checking CN2BD SKU: PRD-1053068820586
+Checking CN2BD category: Student leather shoes
+Using existing CN2BD category: Student leather shoes (existing parent retained).
+Checking CN2BD category: School shoes
+Using existing CN2BD category: School shoes (existing parent retained).
+Creating product: PRD-1053068820586 - Girls' Leather Shoes, Black School-Style Children's Leather Shoes, Performance Shoes, Princess Student Soft-Soled Single Shoes, British Style
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 12 variant(s) on PRD-1053068820586.
+Error: Product SKU PRD-1053068820586 failed: SyncError: CN2BD did not confirm upload of 'product-image-1.jpg': No upload-complete notification appeared.
+Product outcome: PRD-1053068820586 | failed | SyncError: CN2BD did not confirm upload of 'product-image-1.jpg': No upload-complete notification appeared.
+Checking CN2BD SKU: PRD-1050194466164
+Error: Product SKU PRD-1050194466164 failed: SyncError: CN2BD search timed out without a verifiable match or empty state for 'PRD-1050194466164'; refusing to assume it is missing.
+Product outcome: PRD-1050194466164 | failed | SyncError: CN2BD search timed out without a verifiable match or empty state for 'PRD-1050194466164'; refusing to assume it is missing.
+Checking CN2BD SKU: PRD-815122469359
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connection.py", line 252, in _new_conn
+    sock = connection.create_connection(
+        (self._dns_host, self.port),
+    ...<2 lines>...
+        socket_options=self.socket_options,
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/util/connection.py", line 85, in create_connection
+    raise err
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/util/connection.py", line 73, in create_connection
+    sock.connect(sa)
+    ~~~~~~~~~~~~^^^^
+ConnectionRefusedError: [Errno 111] Connection refused
+The above exception was the direct cause of the following exception:
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 783, in urlopen
+    response = self._make_request(
+        conn,
+    ...<10 lines>...
+        **response_kw,
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 499, in _make_request
+    conn.request(
+    ~~~~~~~~~~~~^
+        method,
+        ^^^^^^^
+    ...<6 lines>...
+        enforce_content_length=enforce_content_length,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connection.py", line 593, in request
+    self.endheaders()
+    ~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 1362, in endheaders
+    self._send_output(message_body, encode_chunked=encode_chunked)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/http/client.py", line 1122, in _send_output
+    self.send(msg)
+    ~~~~~~~~~^^^^^
+  File "/usr/lib/python3.14/http/client.py", line 1066, in send
+    self.connect()
+    ~~~~~~~~~~~~^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connection.py", line 411, in connect
+    self.sock = self._new_conn()
+                ~~~~~~~~~~~~~~^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connection.py", line 267, in _new_conn
+    raise NewConnectionError(
+        self, f"Failed to establish a new connection: {e}"
+    ) from e
+urllib3.exceptions.NewConnectionError: HTTPConnection(host='localhost', port=57539): Failed to establish a new connection: [Errno 111] Connection refused
+The above exception was the direct cause of the following exception:
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 3215, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 3194, in main
+    run_sync(rows, args.keyword, args.timeout, **sync_options)
+    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 2945, in run_sync
+    exists = _search_index(
+        driver,
+    ...<5 lines>...
+        parts[4],
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1589, in _search_index
+    result = WebDriverWait(driver, SEARCH_RESULT_WAIT_SECONDS).until(
+        completed_search
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/support/wait.py", line 112, in until
+    value = method(self._driver)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1547, in completed_search
+    if any(_text(cell.text) == _text(search_term) for cell in cells):
+       ^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1547, in <genexpr>
+    if any(_text(cell.text) == _text(search_term) for cell in cells):
+                 ^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webelement.py", line 108, in text
+    return self._execute(Command.GET_ELEMENT_TEXT)["value"]
+           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webelement.py", line 532, in _execute
+    return self._parent.execute(command, params)
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webdriver.py", line 566, in execute
+    response = cast(RemoteConnection, self.command_executor).execute(driver_command, params)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/remote_connection.py", line 435, in execute
+    return self._request(command_info[0], url, body=data)
+           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/remote_connection.py", line 459, in _request
+    response = self._conn.request(method, url, body=body, headers=headers, timeout=self._client_config.timeout)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/_request_methods.py", line 135, in request
+    return self.request_encode_url(
+           ~~~~~~~~~~~~~~~~~~~~~~~^
+        method,
+        ^^^^^^^
+    ...<3 lines>...
+        **urlopen_kw,
+        ^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/_request_methods.py", line 182, in request_encode_url
+    return self.urlopen(method, url, **extra_kw)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/poolmanager.py", line 472, in urlopen
+    response = conn.urlopen(method, u.request_uri, **kw)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 876, in urlopen
+    return self.urlopen(
+           ~~~~~~~~~~~~^
+        method,
+        ^^^^^^^
+    ...<13 lines>...
+        **response_kw,
+        ^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 876, in urlopen
+    return self.urlopen(
+           ~~~~~~~~~~~~^
+        method,
+        ^^^^^^^
+    ...<13 lines>...
+        **response_kw,
+        ^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 876, in urlopen
+    return self.urlopen(
+           ~~~~~~~~~~~~^
+        method,
+        ^^^^^^^
+    ...<13 lines>...
+        **response_kw,
+        ^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 837, in urlopen
+    retries = retries.increment(
+        method, url, error=new_e, _pool=self, _stacktrace=sys.exc_info()[2]
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/util/retry.py", line 564, in increment
+    raise MaxRetryError(_pool, url, reason) from reason  # type: ignore[arg-type]
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+urllib3.exceptions.MaxRetryError: HTTPConnectionPool(host='localhost', port=57539): Max retries exceeded with url: /session/cdebb601ebffc8aa310a56d2b326adf9/element/f.8D65AC3A0A7784E0C5901A4692BE9B14.d.2E5D74CC31117FE261D446CC23BC2610.e.3532/text (Caused by NewConnectionError("HTTPConnection(host='localhost', port=57539): Failed to establish a new connection: [Errno 111] Connection refused"))
+[2026-12-29T19:17:16+06:00] Product upload failed for PRD-961214365520
+SyncError: CN2BD search results for "Men's casual leather shoes" were unverified (no exact match and no empty state); refusing to assume it is missing.
+[2026-12-29T19:20:25+06:00] Product upload failed for PRD-1086649475266
+SyncError: CN2BD did not confirm the save: product-image-1.jpg Upload complete; product-image-2.jpg Upload complete; product-image-3.jpg Upload complete; product-image-4.jpg Upload complete; product-image-5.jpg Upload complete
+[2026-12-29T19:25:39+06:00] Upload worker failed; exit code 1.
+Fetched 10 products from SkyBuy.
+Checking CN2BD SKU: PRD-961214365520
+Checking CN2BD category: Men's casual leather shoes
+Error: Product SKU PRD-961214365520 failed: SyncError: CN2BD search results for "Men's casual leather shoes" were unverified (no exact match and no empty state); refusing to assume it is missing.
+Product outcome: PRD-961214365520 | failed | SyncError: CN2BD search results for "Men's casual leather shoes" were unverified (no exact match and no empty state); refusing to assume it is missing.
+Checking CN2BD SKU: PRD-1086649475266
+Checking CN2BD category: Men's casual leather shoes
+Using existing CN2BD category: Men's casual leather shoes (existing parent retained).
+Checking CN2BD category: Office shoes
+Using existing CN2BD category: Office shoes (existing parent retained).
+Creating product: PRD-1086649475266 - Men's leather shoes, new spring/autumn collection, casual style, genuine leather, soft cowhide, breathable, suitable for business wear, loafers
+Info: SkyBuy description for SKU PRD-1086649475266 contains no readable text; copying its rich HTML/images to CN2BD.
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 28 variant(s) on PRD-1086649475266.
+Uploaded product image 1/5 for PRD-1086649475266.
+Uploaded product image 2/5 for PRD-1086649475266.
+Uploaded product image 3/5 for PRD-1086649475266.
+Uploaded product image 4/5 for PRD-1086649475266.
+Uploaded product image 5/5 for PRD-1086649475266.
+Error: Product SKU PRD-1086649475266 failed: SyncError: CN2BD did not confirm the save: product-image-1.jpg Upload complete; product-image-2.jpg Upload complete; product-image-3.jpg Upload complete; product-image-4.jpg Upload complete; product-image-5.jpg Upload complete
+Product outcome: PRD-1086649475266 | failed | SyncError: CN2BD did not confirm the save: product-image-1.jpg Upload complete; product-image-2.jpg Upload complete; product-image-3.jpg Upload complete; product-image-4.jpg Upload complete; product-image-5.jpg Upload complete
+Checking CN2BD SKU: PRD-951367202738
+Creating product: PRD-951367202738 - Men's Leather Shoes, Spring and Autumn New Models, Middle-Aged Dad Shoes, Business Breathable Shoes, Non-Slip, Wear-Resistant, Soft-Soled Casual Leather Shoes Wholesale
+Info: SkyBuy description for SKU PRD-951367202738 contains no readable text; copying its rich HTML/images to CN2BD.
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 540, in _make_request
+    response = conn.getresponse()
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connection.py", line 664, in getresponse
+    httplib_response = super().getresponse()
+  File "/usr/lib/python3.14/http/client.py", line 1459, in getresponse
+    response.begin()
+    ~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 336, in begin
+    version, status, reason = self._read_status()
+                              ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 297, in _read_status
+    line = str(self.fp.readline(_MAXLINE + 1), "iso-8859-1")
+               ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/socket.py", line 725, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+TimeoutError: timed out
+The above exception was the direct cause of the following exception:
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 3215, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 3194, in main
+    run_sync(rows, args.keyword, args.timeout, **sync_options)
+    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 2960, in run_sync
+    _create_product(driver, row, category, timeout, parts)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 2685, in _create_product
+    _set_field_id(
+    ~~~~~~~~~~~~~^
+        driver,
+        ^^^^^^^
+    ...<10 lines>...
+        TimeoutException=TimeoutException,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 648, in _set_field_id
+    control.send_keys(value)
+    ~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webelement.py", line 277, in send_keys
+    self._execute(
+    ~~~~~~~~~~~~~^
+        Command.SEND_KEYS_TO_ELEMENT, {"text": "".join(keys_to_typing(value)), "value": keys_to_typing(value)}
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webelement.py", line 532, in _execute
+    return self._parent.execute(command, params)
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webdriver.py", line 566, in execute
+    response = cast(RemoteConnection, self.command_executor).execute(driver_command, params)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/remote_connection.py", line 435, in execute
+    return self._request(command_info[0], url, body=data)
+           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/remote_connection.py", line 459, in _request
+    response = self._conn.request(method, url, body=body, headers=headers, timeout=self._client_config.timeout)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/_request_methods.py", line 143, in request
+    return self.request_encode_body(
+           ~~~~~~~~~~~~~~~~~~~~~~~~^
+        method, url, fields=fields, headers=headers, **urlopen_kw
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/_request_methods.py", line 278, in request_encode_body
+    return self.urlopen(method, url, **extra_kw)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/poolmanager.py", line 472, in urlopen
+    response = conn.urlopen(method, u.request_uri, **kw)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 837, in urlopen
+    retries = retries.increment(
+        method, url, error=new_e, _pool=self, _stacktrace=sys.exc_info()[2]
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/util/retry.py", line 519, in increment
+    raise reraise(type(error), error, _stacktrace)
+          ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/util/util.py", line 39, in reraise
+    raise value
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 783, in urlopen
+    response = self._make_request(
+        conn,
+    ...<10 lines>...
+        **response_kw,
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 542, in _make_request
+    self._raise_timeout(err=e, url=url, timeout_value=read_timeout)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 373, in _raise_timeout
+    raise ReadTimeoutError(
+        self, url, f"Read timed out. (read timeout={timeout_value})"
+    ) from err
+urllib3.exceptions.ReadTimeoutError: HTTPConnectionPool(host='localhost', port=59791): Read timed out. (read timeout=120)
+[2026-12-29T19:39:57+06:00] Product upload failed for PRD-1027109297316
+SyncError: CN2BD description does not match the complete SkyBuy description (text characters 397/415, images 20/20, image URLs match True, links 0/0).
+[2026-12-29T19:46:50+06:00] Product upload failed for PRD-922252348282
+SyncError: CN2BD did not confirm upload of 'product-image-2.jpg': product image 1 jpg upload complete
+[2026-12-29T19:54:11+06:00] Upload worker failed; exit code 1.
+Fetched 8 products from SkyBuy.
+Checking CN2BD SKU: PRD-831055367753
+Checking CN2BD category: Men's business leather shoes
+Using existing CN2BD category: Men's business leather shoes (existing parent retained).
+Checking CN2BD category: Office shoes
+Using existing CN2BD category: Office shoes (existing parent retained).
+Creating product: PRD-831055367753 - 2025 New Spring & Fall Men's Business Casual Thin Leather Shoes Soft Sole Lightweight Slip-On Beanie Shoes Loafers for Men
+Info: SkyBuy description for SKU PRD-831055367753 contains no readable text; copying its rich HTML/images to CN2BD.
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 24 variant(s) on PRD-831055367753.
+Uploaded product image 1/5 for PRD-831055367753.
+Uploaded product image 2/5 for PRD-831055367753.
+Uploaded product image 3/5 for PRD-831055367753.
+Uploaded product image 4/5 for PRD-831055367753.
+Uploaded product image 5/5 for PRD-831055367753.
+Skipping duplicate product slug for SKU: PRD-831055367753
+Product outcome: PRD-831055367753 | skipped
+Checking CN2BD SKU: PRD-1009426594639
+Checking CN2BD category: Men's casual leather shoes
+Using existing CN2BD category: Men's casual leather shoes (existing parent retained).
+Checking CN2BD category: Office shoes
+Using existing CN2BD category: Office shoes (existing parent retained).
+Creating product: PRD-1009426594639 - 【Clearance Sale: Limited Sizes】Men's Leather Shoes, Genuine Leather, Non-Slip Soft Sole, Business Casual Men's Leather Shoes
+Info: SkyBuy description for SKU PRD-1009426594639 contains no readable text; copying its rich HTML/images to CN2BD.
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 14 variant(s) on PRD-1009426594639.
+Uploaded product image 1/4 for PRD-1009426594639.
+Uploaded product image 2/4 for PRD-1009426594639.
+Uploaded product image 3/4 for PRD-1009426594639.
+Uploaded product image 4/4 for PRD-1009426594639.
+Created product: PRD-1009426594639
+Product outcome: PRD-1009426594639 | created
+Checking CN2BD SKU: PRD-897516617977
+Creating product: PRD-897516617977 - 2025 Spring New Casual Men's Leather Shoes Men's Shoes Soft Sole Anti-Slip Wear-Resistant Business Casual Dropshipping
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 12 variant(s) on PRD-897516617977.
+Uploaded product image 1/5 for PRD-897516617977.
+Uploaded product image 2/5 for PRD-897516617977.
+Uploaded product image 3/5 for PRD-897516617977.
+Uploaded product image 4/5 for PRD-897516617977.
+Uploaded product image 5/5 for PRD-897516617977.
+Created product: PRD-897516617977
+Product outcome: PRD-897516617977 | created
+Checking CN2BD SKU: PRD-1027109297316
+Creating product: PRD-1027109297316 - Dragonfly Brand Men's Leather Shoes 100% Soft-Soled Cowhide Formal Shoes Special Clearance Sale Casual Business Dad Non-Slip Shoes
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 14 variant(s) on PRD-1027109297316.
+Uploaded product image 1/5 for PRD-1027109297316.
+Uploaded product image 2/5 for PRD-1027109297316.
+Uploaded product image 3/5 for PRD-1027109297316.
+Uploaded product image 4/5 for PRD-1027109297316.
+Uploaded product image 5/5 for PRD-1027109297316.
+Error: Product SKU PRD-1027109297316 failed: SyncError: CN2BD description does not match the complete SkyBuy description (text characters 397/415, images 20/20, image URLs match True, links 0/0).
+Product outcome: PRD-1027109297316 | failed | SyncError: CN2BD description does not match the complete SkyBuy description (text characters 397/415, images 20/20, image URLs match True, links 0/0).
+Checking CN2BD SKU: PRD-975333915007
+Creating product: PRD-975333915007 - Men's Soft-Soled Leather Shoes, Cowhide Shoes, Trendy Dad Casual 2025 Business New Men's Shoes, Breathable Soft Leather
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 28 variant(s) on PRD-975333915007.
+Uploaded product image 1/5 for PRD-975333915007.
+Uploaded product image 2/5 for PRD-975333915007.
+Uploaded product image 3/5 for PRD-975333915007.
+Uploaded product image 4/5 for PRD-975333915007.
+Uploaded product image 5/5 for PRD-975333915007.
+Created product: PRD-975333915007
+Product outcome: PRD-975333915007 | created
+Checking CN2BD SKU: PRD-922252348282
+Checking CN2BD category: Men's casual shoes
+Using existing CN2BD category: Men's casual shoes (existing parent retained).
+Checking CN2BD category: Office shoes
+Using existing CN2BD category: Office shoes (existing parent retained).
+Creating product: PRD-922252348282 - High-End Business Leather Casual Shoes with Tendon Soles, New Dad Shoes, Men's Soft-Soled Soft-Soled Casual Leather Shoes
+Info: SkyBuy description for SKU PRD-922252348282 contains no readable text; copying its rich HTML/images to CN2BD.
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 24 variant(s) on PRD-922252348282.
+Uploaded product image 1/5 for PRD-922252348282.
+Error: Product SKU PRD-922252348282 failed: SyncError: CN2BD did not confirm upload of 'product-image-2.jpg': product image 1 jpg upload complete
+Product outcome: PRD-922252348282 | failed | SyncError: CN2BD did not confirm upload of 'product-image-2.jpg': product image 1 jpg upload complete
+Checking CN2BD SKU: PRD-809793431653
+Creating product: PRD-809793431653 - Men's Leather Shoes Autumn New Leather Casual Driving Shoes Comfortable All-match Business Leather Shoes Waterproof Breathable White Shoes
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 24 variant(s) on PRD-809793431653.
+Uploaded product image 1/5 for PRD-809793431653.
+Uploaded product image 2/5 for PRD-809793431653.
+Uploaded product image 3/5 for PRD-809793431653.
+Uploaded product image 4/5 for PRD-809793431653.
+Uploaded product image 5/5 for PRD-809793431653.
+Created product: PRD-809793431653
+Product outcome: PRD-809793431653 | created
+Checking CN2BD SKU: PRD-963731743263
+Creating product: PRD-963731743263 - 2026 Autumn Men's Genuine Leather Shoes, All-Season Style, First Layer Cowhide, Soft Leather, Soft Sole, Fleece-Lined Business Shoes, Dad Shoes
+Info: SkyBuy description for SKU PRD-963731743263 contains no readable text; copying its rich HTML/images to CN2BD.
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 28 variant(s) on PRD-963731743263.
+Uploaded product image 1/5 for PRD-963731743263.
+Uploaded product image 2/5 for PRD-963731743263.
+Uploaded product image 3/5 for PRD-963731743263.
+Uploaded product image 4/5 for PRD-963731743263.
+Uploaded product image 5/5 for PRD-963731743263.
+Created product: PRD-963731743263
+Product outcome: PRD-963731743263 | created
+Sync complete: created 0 categories/subcategories and 5 product(s); skipped 1 duplicate product(s); failed 2 product(s).
+Error: Upload finished with 2 product(s) failed.
+[2026-12-29T19:56:52+06:00] Upload worker failed; exit code 1.
 Fetched 3 products from SkyBuy.
-Checking CN2BD category: Men's sneakers
-Using existing CN2BD category: Men's sneakers (existing parent retained).
-Checking CN2BD category: Canvas shoes
-Using existing CN2BD category: Canvas shoes (existing parent retained).
-Checking CN2BD category: Women's casual shoes
-Using existing CN2BD category: Women's casual shoes (existing parent retained).
-Checking CN2BD category: Canvas shoes
-Using existing CN2BD category: Canvas shoes (existing parent retained).
-Checking CN2BD SKU: PRD-731916519260
-Creating product: PRD-731916519260 - Men's Shoes Spring 2025 New Breathable Canvas Shoes Korean Style Trbottomyy Versatile Lightweight Soft Sole Non-Slip Low-Cut Sneakers for Men
-Error: CN2BD field 'form.meta_title' remained hidden after expanding its section.
-[2026-12-28T18:00:24+06:00] Upload worker failed; exit code 1.
-[2026-12-28T18:10:36+06:00] Upload worker failed; exit code 1.
+Error: CN2BD login page did not expose its expected sign-in fields.
+[2026-12-29T20:01:55+06:00] Product upload failed for PRD-946456112072
+SyncError: CN2BD table search remained unavailable after 3 reload attempts at https://cn2bd.com/owner/categories: Timed out waiting for a visible search field inside the CN2BD table at https://cn2bd.com/owner/categories. Could not find a visible search field inside the CN2BD table (visible input candidates: none).
+[2026-12-29T20:02:53+06:00] Upload worker stopped; exit code 1.
+Fetched 4 products from SkyBuy.
+Checking CN2BD SKU: PRD-946456112072
+Checking CN2BD category: Men's casual leather shoes
+Error: Product SKU PRD-946456112072 failed: SyncError: CN2BD table search remained unavailable after 3 reload attempts at https://cn2bd.com/owner/categories: Timed out waiting for a visible search field inside the CN2BD table at https://cn2bd.com/owner/categories. Could not find a visible search field inside the CN2BD table (visible input candidates: none).
+Product outcome: PRD-946456112072 | failed | SyncError: CN2BD table search remained unavailable after 3 reload attempts at https://cn2bd.com/owner/categories: Timed out waiting for a visible search field inside the CN2BD table at https://cn2bd.com/owner/categories. Could not find a visible search field inside the CN2BD table (visible input candidates: none).
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1396, in _wait_for_table_search
+    return WebDriverWait(driver, SEARCH_RESULT_WAIT_SECONDS).until(find_search)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/support/wait.py", line 121, in until
+    raise TimeoutException(message, screen, stacktrace)
+selenium.common.exceptions.TimeoutException: Message: 
+The above exception was the direct cause of the following exception:
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1536, in _search_index
+    search = _fill_table_search(
+        driver,
+    ...<4 lines>...
+        TimeoutException,
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1419, in _fill_table_search
+    search = _wait_for_table_search(
+        driver, By, WebDriverWait, TimeoutException
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1403, in _wait_for_table_search
+    raise SyncError(
+    ...<2 lines>...
+    ) from error
+SyncError: Timed out waiting for a visible search field inside the CN2BD table at https://cn2bd.com/owner/categories. Could not find a visible search field inside the CN2BD table (visible input candidates: none).
+The above exception was the direct cause of the following exception:
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 2978, in run_sync
+    category, created_for_product = _ensure_category_path(
+                                    ~~~~~~~~~~~~~~~~~~~~~^
+        driver,
+        ^^^^^^^
+    ...<3 lines>...
+        parts,
+        ^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 2873, in _ensure_category_path
+    exists = _search_index(
+        driver,
+    ...<5 lines>...
+        parts[4],
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 1553, in _search_index
+    raise SyncError(
+    ...<2 lines>...
+    ) from search_error
+SyncError: CN2BD table search remained unavailable after 3 reload attempts at https://cn2bd.com/owner/categories: Timed out waiting for a visible search field inside the CN2BD table at https://cn2bd.com/owner/categories. Could not find a visible search field inside the CN2BD table (visible input candidates: none).
+During handling of the above exception, another exception occurred:
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 783, in urlopen
+    response = self._make_request(
+        conn,
+    ...<10 lines>...
+        **response_kw,
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 540, in _make_request
+    response = conn.getresponse()
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connection.py", line 664, in getresponse
+    httplib_response = super().getresponse()
+  File "/usr/lib/python3.14/http/client.py", line 1459, in getresponse
+    response.begin()
+    ~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 336, in begin
+    version, status, reason = self._read_status()
+                              ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 305, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+                             " response")
+http.client.RemoteDisconnected: Remote end closed connection without response
+During handling of the above exception, another exception occurred:
+Traceback (most recent call last):
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 3256, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 3235, in main
+    run_sync(rows, args.keyword, args.timeout, **sync_options)
+    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/sync_cn2bd.py", line 3035, in run_sync
+    driver.get(active_owner_url)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webdriver.py", line 589, in get
+    self.execute(Command.GET, {"url": url})
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/webdriver.py", line 566, in execute
+    response = cast(RemoteConnection, self.command_executor).execute(driver_command, params)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/remote_connection.py", line 435, in execute
+    return self._request(command_info[0], url, body=data)
+           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/selenium/webdriver/remote/remote_connection.py", line 459, in _request
+    response = self._conn.request(method, url, body=body, headers=headers, timeout=self._client_config.timeout)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/_request_methods.py", line 143, in request
+    return self.request_encode_body(
+           ~~~~~~~~~~~~~~~~~~~~~~~~^
+        method, url, fields=fields, headers=headers, **urlopen_kw
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/_request_methods.py", line 278, in request_encode_body
+    return self.urlopen(method, url, **extra_kw)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/poolmanager.py", line 472, in urlopen
+    response = conn.urlopen(method, u.request_uri, **kw)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 837, in urlopen
+    retries = retries.increment(
+        method, url, error=new_e, _pool=self, _stacktrace=sys.exc_info()[2]
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/util/retry.py", line 519, in increment
+    raise reraise(type(error), error, _stacktrace)
+          ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/util/util.py", line 38, in reraise
+    raise value.with_traceback(tb)
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 783, in urlopen
+    response = self._make_request(
+        conn,
+    ...<10 lines>...
+        **response_kw,
+    )
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connectionpool.py", line 540, in _make_request
+    response = conn.getresponse()
+  File "/home/bindu/FTPSofts/ftpSofts/Script/.venv/lib/python3.14/site-packages/urllib3/connection.py", line 664, in getresponse
+    httplib_response = super().getresponse()
+  File "/usr/lib/python3.14/http/client.py", line 1459, in getresponse
+    response.begin()
+    ~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 336, in begin
+    version, status, reason = self._read_status()
+                              ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 305, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+                             " response")
+urllib3.exceptions.ProtocolError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))
+[2026-12-30T11:21:38+06:00] Product upload failed for PRD-1027109297316
+SyncError: CN2BD did not confirm the save: The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.
+[2026-12-30T11:22:09+06:00] Upload worker failed; exit code 1.
 Fetched 3 products from SkyBuy.
-Checking CN2BD category: Men's sneakers
-Using existing CN2BD category: Men's sneakers (existing parent retained).
-Checking CN2BD category: Canvas shoes
-Using existing CN2BD category: Canvas shoes (existing parent retained).
-Checking CN2BD category: Women's casual shoes
-Using existing CN2BD category: Women's casual shoes (existing parent retained).
-Checking CN2BD category: Canvas shoes
-Using existing CN2BD category: Canvas shoes (existing parent retained).
-Checking CN2BD SKU: PRD-983731053815
-Creating product: PRD-983731053815 - Men's Shoes, Autum High-Top Sneakers, Youth Shoes, Men's Trendy Shoes, Sports Casual Shoes, Winter High-Top Fleece-Lined Canvas Shoes
-Warning: CN2BD has no supported variant price field; skipped variant prices for 28 variant(s) on PRD-983731053815.
-Created product: PRD-983731053815
-Checking CN2BD SKU: PRD-834591732181
-Creating product: PRD-834591732181 - Canvas Men's Shoes Autumn High-top All-match Casual Pure White Sneakers Youth Sports Thick Sole Mid-top White Trendy Shoes
-Warning: CN2BD has no supported variant price field; skipped variant prices for 12 variant(s) on PRD-834591732181.
-Error: CN2BD did not add a 'Add to images' row (file inputs: 1; expected more than 2) at https://cn2bd.com/owner/products/create.
-[2026-12-28T18:18:32+06:00] Upload worker failed; exit code 1.
-[2026-12-28T18:21:18+06:00] Upload worker failed; exit code 1.
-[2026-12-28T18:23:22+06:00] Upload worker failed; exit code 1.
-[2026-12-28T18:27:04+06:00] Upload worker failed; exit code 1.
+Checking CN2BD SKU: PRD-897516617977
+Info: Pre-flight title check for PRD-897516617977 was inconclusive; continuing to next duplicate check.
+Skipping existing product SKU: PRD-897516617977
+Product outcome: PRD-897516617977 | skipped | Duplicate SKU already on CN2BD: PRD-897516617977
+Checking CN2BD SKU: PRD-1027109297316
+Checking CN2BD category: Men's business leather shoes
+Using existing CN2BD category: Men's business leather shoes (existing parent retained).
+Checking CN2BD category: Office shoes
+Using existing CN2BD category: Office shoes (existing parent retained).
+Creating product: PRD-1027109297316 - Dragonfly Brand Men's Leather Shoes 100% Soft-Soled Cowhide Formal Shoes Special Clearance Sale Casual Business Dad Non-Slip Shoes
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 14 variant(s) on PRD-1027109297316.
+Uploaded product image 1/5 for PRD-1027109297316.
+Uploaded product image 2/5 for PRD-1027109297316.
+Uploaded product image 3/5 for PRD-1027109297316.
+Uploaded product image 4/5 for PRD-1027109297316.
+Uploaded product image 5/5 for PRD-1027109297316.
+Error: Product SKU PRD-1027109297316 failed: SyncError: CN2BD did not confirm the save: The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.
+Product outcome: PRD-1027109297316 | failed | SyncError: CN2BD did not confirm the save: The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.
+Checking CN2BD SKU: PRD-975333915007
+Info: Pre-flight title check for PRD-975333915007 was inconclusive; continuing to next duplicate check.
+Skipping existing product SKU: PRD-975333915007
+Product outcome: PRD-975333915007 | skipped | Duplicate SKU already on CN2BD: PRD-975333915007
+Sync complete: created 0 categories/subcategories and 0 product(s); skipped 2 duplicate product(s); failed 1 product(s).
+Error: Upload finished with 1 product(s) failed.
+[2026-12-30T11:37:25+06:00] Product upload failed for PRD-914465823475
+SyncError: CN2BD did not confirm the save: The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.
+[2026-12-30T11:42:18+06:00] Upload worker failed; exit code 1.
 Fetched 3 products from SkyBuy.
-Checking CN2BD category: Women's casual shoes
-Using existing CN2BD category: Women's casual shoes (existing parent retained).
-Checking CN2BD category: Canvas shoes
-Using existing CN2BD category: Canvas shoes (existing parent retained).
-Checking CN2BD category: Men's sneakers
-Using existing CN2BD category: Men's sneakers (existing parent retained).
-Checking CN2BD category: Canvas shoes
-Using existing CN2BD category: Canvas shoes (existing parent retained).
-Checking CN2BD SKU: PRD-1034075764537
-Creating product: PRD-1034075764537 - 2026 Spring New Style Old Beijing Cloth Shoes for Women, Soft-Soled Slip-On Canvas Shoes, Export Shoes, Fisherman Shoes, Korean Version, Versatile
-Warning: CN2BD has no supported variant price field; skipped variant prices for 91 variant(s) on PRD-1034075764537.
-Error: Product SKU 'PRD-1034075764537' failed while submitting the product form at https://cn2bd.com/owner/products/2837/edit: StaleElementReferenceException: Message: stale element reference: stale element not found in the current frame
-  (Session info: chrome=158.0.8127.107); For documentation on this error, please visit: https://www.selenium.dev/documentation/webdriver/troubleshooting/errors#staleelementreferenceexception
-Stacktrace:
-#0 0x5f191ca9e87a <unknown>
-#1 0x5f191c289f75 <unknown>
-#2 0x5f191c28ec06 <unknown>
-#3 0x5f191c2913da <unknown>
-#4 0x5f191c2914a3 <unknown>
-#5 0x5f191c2c7820 <unknown>
-#6 0x5f191c2c2b03 <unknown>
-#7 0x5f191c2c2aa9 <unknown>
-#8 0x5f191c308003 <unknown>
-#9 0x5f191c307911 <unknown>
-#10 0x5f191c2c2147 <unknown>
-#11 0x5f191c2c145e <unknown>
-#12 0x5f191c2c1f31 <unknown>
-#13 0x5f191ca601ac <unknown>
-#14 0x5f191ca5e9eb <unknown>
-#15 0x5f191ca496d8 <unknown>
-#16 0x5f191ca5f61a <unknown>
-#17 0x5f191ca31fb9 <unknown>
-#18 0x5f191ca87ff8 <unknown>
-#19 0x5f191ca88195 <unknown>
-#20 0x5f191ca9d142 <unknown>
-#21 0x7f04376a3f1a <unknown>
-#22 0x7f043773774c <unknown>
-[2026-12-28T18:36:49+06:00] Upload worker failed; exit code 1.
-[2026-12-28T18:38:17+06:00] Upload worker failed; exit code 1.
-[2026-12-28T18:39:12+06:00] Upload worker failed; exit code 1.
-[2026-12-28T18:39:42+06:00] Upload worker failed; exit code 1.
-[2026-12-28T18:40:07+06:00] Product upload failed for PRD-1096599897405
-SyncError: SkyBuy did not provide a description for SKU 'PRD-1096599897405'; refusing to create an incomplete product.
-[2026-12-28T18:40:15+06:00] Product upload failed for PRD-1033679379199
-SyncError: SkyBuy did not provide a description for SKU 'PRD-1033679379199'; refusing to create an incomplete product.
-[2026-12-28T18:40:52+06:00] Product upload failed for PRD-818260442539
-SyncError: SkyBuy did not provide a description for SKU 'PRD-818260442539'; refusing to create an incomplete product.
-[2026-12-28T18:41:03+06:00] Product upload failed for PRD-982567307800
-SyncError: SkyBuy did not provide a description for SKU 'PRD-982567307800'; refusing to create an incomplete product.
-[2026-12-28T18:41:12+06:00] Product upload failed for PRD-974472493914
-SyncError: SkyBuy did not provide a description for SKU 'PRD-974472493914'; refusing to create an incomplete product.
-[2026-12-28T18:41:21+06:00] Product upload failed for PRD-724773269578
-SyncError: SkyBuy did not provide a description for SKU 'PRD-724773269578'; refusing to create an incomplete product.
-[2026-12-28T18:41:30+06:00] Product upload failed for PRD-820918603956
-SyncError: SkyBuy did not provide a description for SKU 'PRD-820918603956'; refusing to create an incomplete product.
-[2026-12-28T18:41:40+06:00] Product upload failed for PRD-997822544879
-SyncError: SkyBuy did not provide a description for SKU 'PRD-997822544879'; refusing to create an incomplete product.
-[2026-12-28T18:41:51+06:00] Product upload failed for PRD-872886353919
-SyncError: SkyBuy did not provide a description for SKU 'PRD-872886353919'; refusing to create an incomplete product.
-[2026-12-28T18:42:01+06:00] Product upload failed for PRD-1008458015228
-SyncError: SkyBuy did not provide a description for SKU 'PRD-1008458015228'; refusing to create an incomplete product.
-[2026-12-28T18:42:11+06:00] Product upload failed for PRD-780464304662
-SyncError: SkyBuy did not provide a description for SKU 'PRD-780464304662'; refusing to create an incomplete product.
-[2026-12-28T18:42:22+06:00] Product upload failed for PRD-1015282914443
-SyncError: SkyBuy did not provide a description for SKU 'PRD-1015282914443'; refusing to create an incomplete product.
-[2026-12-28T18:42:32+06:00] Product upload failed for PRD-968724287536
-SyncError: SkyBuy did not provide a description for SKU 'PRD-968724287536'; refusing to create an incomplete product.
-[2026-12-28T18:42:42+06:00] Product upload failed for PRD-805341177242
-SyncError: SkyBuy did not provide a description for SKU 'PRD-805341177242'; refusing to create an incomplete product.
-[2026-12-28T18:42:50+06:00] Product upload failed for PRD-992043609793
-SyncError: SkyBuy did not provide a description for SKU 'PRD-992043609793'; refusing to create an incomplete product.
-[2026-12-28T18:43:01+06:00] Product upload failed for PRD-962617421183
-SyncError: SkyBuy did not provide a description for SKU 'PRD-962617421183'; refusing to create an incomplete product.
-[2026-12-28T18:43:11+06:00] Product upload failed for PRD-675020822544
-SyncError: SkyBuy did not provide a description for SKU 'PRD-675020822544'; refusing to create an incomplete product.
-[2026-12-28T18:43:15+06:00] Upload worker failed; exit code 1.
-Fetched 20 products from SkyBuy.
-Checking CN2BD category: Men's sneakers
-Using existing CN2BD category: Men's sneakers (existing parent retained).
-Checking CN2BD category: Canvas shoes
-Using existing CN2BD category: Canvas shoes (existing parent retained).
-Checking CN2BD SKU: PRD-1096599897405
-Creating product: PRD-1096599897405 - Trendy wasteland style 2026 autumn/winter new collection: unisex Star-inspired mid-top canvas sneakers, comfortable, fashionable, and with a touch of luxury
-Error: Product SKU PRD-1096599897405 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-1096599897405'; refusing to create an incomplete product.
-Product outcome: PRD-1096599897405 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-1096599897405'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-1033679379199
-Creating product: PRD-1033679379199 - Men's Shoes New Spring Style Men's Casual Canvas Shoes Versatile Low-Top Flat Shoes Student Breathable Trendy Sports Sneakers
-Error: Product SKU PRD-1033679379199 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-1033679379199'; refusing to create an incomplete product.
-Product outcome: PRD-1033679379199 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-1033679379199'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-979370982110
-Skipping existing product SKU: PRD-979370982110
-Product outcome: PRD-979370982110 | skipped
-Checking CN2BD SKU: PRD-898160083832
-Skipping existing product SKU: PRD-898160083832
-Product outcome: PRD-898160083832 | skipped
-Checking CN2BD SKU: PRD-677939053860
-Skipping existing product SKU: PRD-677939053860
-Product outcome: PRD-677939053860 | skipped
-Checking CN2BD category: Women's casual shoes
-Using existing CN2BD category: Women's casual shoes (existing parent retained).
-Checking CN2BD category: Canvas shoes
-Using existing CN2BD category: Canvas shoes (existing parent retained).
-Checking CN2BD SKU: PRD-818260442539
-Creating product: PRD-818260442539 - Thick-soled Canvas White Shoes for Women 2024 Spring New Korean Style Heightening Two-wear Versatile Sneakers Casual Sports Shoes
-Error: Product SKU PRD-818260442539 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-818260442539'; refusing to create an incomplete product.
-Product outcome: PRD-818260442539 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-818260442539'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-982567307800
-Creating product: PRD-982567307800 - Men's Shoes, Autumn Breathable Trendy Versatile Casual White Sneakers, Youth Non-Slip Sports Thick-Soled Cloth Shoes, White Shoes
-Error: Product SKU PRD-982567307800 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-982567307800'; refusing to create an incomplete product.
-Product outcome: PRD-982567307800 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-982567307800'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-974472493914
-Creating product: PRD-974472493914 - New Men's Shoes, Autum High-Top Sneakers, Youth Shoes, Men's Trendy Shoes, Sports Casual Shoes, Winter High-Top Canvas Shoes
-Error: Product SKU PRD-974472493914 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-974472493914'; refusing to create an incomplete product.
-Product outcome: PRD-974472493914 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-974472493914'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-724773269578
-Creating product: PRD-724773269578 - Men's Shoes Spring New Breathable White Shoes Trendy All-match Cloth Shoes Sports Casual Board Shoes Trendy Shoes for Male Students
-Error: Product SKU PRD-724773269578 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-724773269578'; refusing to create an incomplete product.
-Product outcome: PRD-724773269578 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-724773269578'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-820918603956
-Creating product: PRD-820918603956 - 2026 Spring and Autumn Canvas Shoes New Breathable Versatile Skateboard Shoes Men's Soft Sole Casual Trendy Fashion Canvas Shoes for Men
-Error: Product SKU PRD-820918603956 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-820918603956'; refusing to create an incomplete product.
-Product outcome: PRD-820918603956 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-820918603956'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-997822544879
-Creating product: PRD-997822544879 - Men's Shoes 2025 Autum New White Shoes Trendyy Breathable Low-Cut Forrest Gump Men's Shoes Casual Sports Canvas Sneakers
-Error: Product SKU PRD-997822544879 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-997822544879'; refusing to create an incomplete product.
-Product outcome: PRD-997822544879 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-997822544879'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-872886353919
-Creating product: PRD-872886353919 - Canvas Shoes Men's Spring 2025 New Arrival Men's Shoes Teenager Trendy All-match Sneakers Men's Sports Casual Shoes
-Error: Product SKU PRD-872886353919 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-872886353919'; refusing to create an incomplete product.
-Product outcome: PRD-872886353919 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-872886353919'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-1008458015228
-Creating product: PRD-1008458015228 - Spring Men's Casual Slip-On Work Shoes, Breathable Soft-Soled Canvas Shoes, Pure Cotton Men's Shoes, Cross-Border Hot Selling
-Error: Product SKU PRD-1008458015228 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-1008458015228'; refusing to create an incomplete product.
-Product outcome: PRD-1008458015228 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-1008458015228'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-780464304662
-Creating product: PRD-780464304662 - New Spring Men's Shoes 2024 Wear-resistant Work Labor Protection Men's Thick Bottom Trendy Shoes Trendy All-match Soft Bottom Casual Board Shoes
-Error: Product SKU PRD-780464304662 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-780464304662'; refusing to create an incomplete product.
-Product outcome: PRD-780464304662 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-780464304662'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-1015282914443
-Creating product: PRD-1015282914443 - Men's Shoes 2026 Spring New Style Slip-On Breathable Thick-Soled Comfortable Casual Men's Versatile Trendy Lightweight Canvas Shoes
-Error: Product SKU PRD-1015282914443 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-1015282914443'; refusing to create an incomplete product.
-Product outcome: PRD-1015282914443 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-1015282914443'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-968724287536
-Creating product: PRD-968724287536 - High-Top Shoes for Men 2025 New Breathable Canvas Shoes for Men Lace-Up Thick-Soled Sports and Leisure Sneakers for Men Retro Work Shoes
-Error: Product SKU PRD-968724287536 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-968724287536'; refusing to create an incomplete product.
-Product outcome: PRD-968724287536 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-968724287536'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-805341177242
-Creating product: PRD-805341177242 - Shoes Women's 2024 New Spring, Summer, Autumn and Winter Cloth Shoes Women's Breathable Mesh Shoes All-match Women's Shoes Casual Sports Running Shoes
-Error: Product SKU PRD-805341177242 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-805341177242'; refusing to create an incomplete product.
-Product outcome: PRD-805341177242 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-805341177242'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-992043609793
-Creating product: PRD-992043609793 - Black Thick-Soled Canvas Shoes for Women, Autumn 2026 New Versatile Round-Toe Trendy Platform Height-Increasing Casual Sneakers
-Error: Product SKU PRD-992043609793 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-992043609793'; refusing to create an incomplete product.
-Product outcome: PRD-992043609793 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-992043609793'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-962617421183
-Creating product: PRD-962617421183 - [Multiple Colors Available] Dopamine Couple Canvas Shoes Internet Celebrity Color Matching Thick-Soled Sneakers Low-Top Korean Style Bread Shoes
-Error: Product SKU PRD-962617421183 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-962617421183'; refusing to create an incomplete product.
-Product outcome: PRD-962617421183 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-962617421183'; refusing to create an incomplete product.
-Checking CN2BD SKU: PRD-675020822544
-Creating product: PRD-675020822544 - Fashionable women's shoes White shoes Spring and Autumn new cloth shoes women's canvas shoes student shoes slip-on all-match casual women's shoes
-Error: Product SKU PRD-675020822544 failed: SyncError: SkyBuy did not provide a description for SKU 'PRD-675020822544'; refusing to create an incomplete product.
-Product outcome: PRD-675020822544 | failed | SyncError: SkyBuy did not provide a description for SKU 'PRD-675020822544'; refusing to create an incomplete product.
-Sync complete: created 0 categories/subcategories and 0 product(s); skipped 3 duplicate product(s); failed 17 product(s).
-Error: Upload finished with 17 product(s) failed.
-[2026-12-28T18:49:28+06:00] Upload worker failed; exit code 1.
-[2026-12-28T19:00:07+06:00] Product upload failed for PRD-1033679379199
-SyncError: Product SKU 'PRD-1033679379199' failed while submitting the product form at https://cn2bd.com/owner/products/2843/edit: StaleElementReferenceException: Message: stale element reference: stale element not found in the current frame
-  (Session info: chrome=158.0.8127.107); For documentation on this error, please visit: https://www.selenium.dev/documentation/webdriver/troubleshooting/errors#staleelementreferenceexception
-Stacktrace:
-#0 0x610845a5587a <unknown>
-#1 0x610845240f75 <unknown>
-#2 0x610845245c06 <unknown>
-#3 0x6108452483da <unknown>
-#4 0x6108452484a3 <unknown>
-#5 0x61084527e820 <unknown>
-#6 0x610845279b03 <unknown>
-#7 0x610845279aa9 <unknown>
-#8 0x6108452bf003 <unknown>
-#9 0x6108452be911 <unknown>
-#10 0x610845279147 <unknown>
-#11 0x61084527845e <unknown>
-#12 0x610845278f31 <unknown>
-#13 0x610845a171ac <unknown>
-#14 0x610845a159eb <unknown>
-#15 0x610845a006d8 <unknown>
-#16 0x610845a1661a <unknown>
-#17 0x6108459e8fb9 <unknown>
-#18 0x610845a3eff8 <unknown>
-#19 0x610845a3f195 <unknown>
-#20 0x610845a54142 <unknown>
-#21 0x7225deea3f1a <unknown>
-#22 0x7225def3774c <unknown>
-[2026-12-28T19:00:36+06:00] Product upload failed for PRD-979370982110
-SyncError: Timed out waiting for a visible search field inside the CN2BD table at https://cn2bd.com/owner/products. Could not find a visible search field inside the CN2BD table (visible input candidates: none).
-[2026-12-28T19:04:04+06:00] Product upload failed for PRD-818260442539
-SyncError: Product SKU 'PRD-818260442539' failed while submitting the product form at https://cn2bd.com/owner/products/2844/edit: StaleElementReferenceException: Message: stale element reference: stale element not found in the current frame
-  (Session info: chrome=158.0.8127.107); For documentation on this error, please visit: https://www.selenium.dev/documentation/webdriver/troubleshooting/errors#staleelementreferenceexception
-Stacktrace:
-#0 0x610845a5587a <unknown>
-#1 0x610845240f75 <unknown>
-#2 0x610845245c06 <unknown>
-#3 0x6108452483da <unknown>
-#4 0x6108452484a3 <unknown>
-#5 0x61084527e820 <unknown>
-#6 0x610845279b03 <unknown>
-#7 0x610845279aa9 <unknown>
-#8 0x6108452bf003 <unknown>
-#9 0x6108452be911 <unknown>
-#10 0x610845279147 <unknown>
-#11 0x61084527845e <unknown>
-#12 0x610845278f31 <unknown>
-#13 0x610845a171ac <unknown>
-#14 0x610845a159eb <unknown>
-#15 0x610845a006d8 <unknown>
-#16 0x610845a1661a <unknown>
-#17 0x6108459e8fb9 <unknown>
-#18 0x610845a3eff8 <unknown>
-#19 0x610845a3f195 <unknown>
-#20 0x610845a54142 <unknown>
-#21 0x7225deea3f1a <unknown>
-#22 0x7225def3774c <unknown>
-[2026-12-28T19:08:45+06:00] Product upload failed for PRD-982567307800
-SyncError: Product SKU 'PRD-982567307800' failed while submitting the product form at https://cn2bd.com/owner/products/2845/edit: StaleElementReferenceException: Message: stale element reference: stale element not found in the current frame
-  (Session info: chrome=158.0.8127.107); For documentation on this error, please visit: https://www.selenium.dev/documentation/webdriver/troubleshooting/errors#staleelementreferenceexception
-Stacktrace:
-#0 0x610845a5587a <unknown>
-#1 0x610845240f75 <unknown>
-#2 0x610845245c06 <unknown>
-#3 0x6108452483da <unknown>
-#4 0x6108452484a3 <unknown>
-#5 0x61084527e820 <unknown>
-#6 0x610845279b03 <unknown>
-#7 0x610845279aa9 <unknown>
-#8 0x6108452bf003 <unknown>
-#9 0x6108452be911 <unknown>
-#10 0x610845279147 <unknown>
-#11 0x61084527845e <unknown>
-#12 0x610845278f31 <unknown>
-#13 0x610845a171ac <unknown>
-#14 0x610845a159eb <unknown>
-#15 0x610845a006d8 <unknown>
-#16 0x610845a1661a <unknown>
-#17 0x6108459e8fb9 <unknown>
-#18 0x610845a3eff8 <unknown>
-#19 0x610845a3f195 <unknown>
-#20 0x610845a54142 <unknown>
-#21 0x7225deea3f1a <unknown>
-#22 0x7225def3774c <unknown>
+Checking CN2BD SKU: PRD-963731743263
+Info: Pre-flight title check for PRD-963731743263 was inconclusive; continuing to next duplicate check.
+Skipping existing product SKU: PRD-963731743263
+Product outcome: PRD-963731743263 | skipped | Duplicate SKU already on CN2BD: PRD-963731743263
+Checking CN2BD SKU: PRD-914465823475
+Checking CN2BD category: Men's business leather shoes
+Using existing CN2BD category: Men's business leather shoes (existing parent retained).
+Checking CN2BD category: Office shoes
+Using existing CN2BD category: Office shoes (existing parent retained).
+Creating product: PRD-914465823475 - 2025 Spring and Autumn Men's Shoes Slip-On Business First Layer Cowhide Men's Easiest for Match Breathable Casual Leather Shoes Driving Shoes 8823
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 54 variant(s) on PRD-914465823475.
+Uploaded product image 1/5 for PRD-914465823475.
+Uploaded product image 2/5 for PRD-914465823475.
+Uploaded product image 3/5 for PRD-914465823475.
+Uploaded product image 4/5 for PRD-914465823475.
+Uploaded product image 5/5 for PRD-914465823475.
+Error: Product SKU PRD-914465823475 failed: SyncError: CN2BD did not confirm the save: The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.
+Product outcome: PRD-914465823475 | failed | SyncError: CN2BD did not confirm the save: The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.; The name field is required.; The sku field is required.
+Checking CN2BD SKU: PRD-645959139400
+Info: Pre-flight title check for PRD-645959139400 was inconclusive; continuing to next duplicate check.
+Creating product: PRD-645959139400 - Casual leather shoes men's summer genuine leather business formal wear soft leather soft bottom breathable thin black middle-aged men's shoes
+Info: SkyBuy description for SKU PRD-645959139400 contains no readable text; copying its rich HTML/images to CN2BD.
+Warning: Could not select CN2BD shop 'skybuy': 'skybuy' did not appear in the CN2BD dropdown id 'form.shop_id' dropdown.
+Warning: CN2BD has no supported variant price field; skipped variant prices for 60 variant(s) on PRD-645959139400.
+Uploaded product image 1/4 for PRD-645959139400.
+Uploaded product image 2/4 for PRD-645959139400.
+Uploaded product image 3/4 for PRD-645959139400.
+Uploaded product image 4/4 for PRD-645959139400.
+Skipping duplicate product slug for SKU: PRD-645959139400
+Product outcome: PRD-645959139400 | skipped | Duplicate slug already on CN2BD
+Sync complete: created 0 categories/subcategories and 0 product(s); skipped 2 duplicate product(s); failed 1 product(s).
+Error: Upload finished with 1 product(s) failed.
+[2026-12-30T11:59:11+06:00] Upload worker failed; exit code 1.
+Fetched 3 products from SkyBuy.
+Error: CN2BD login page did not expose its expected sign-in fields.
+[2026-12-30T12:05:25+06:00] Upload worker failed; exit code 1.
+Fetched 3 products from SkyBuy.
+Error: CN2BD login was not completed within 300 seconds; no records were synced. Check the credentials or complete any additional sign-in step in Chrome.

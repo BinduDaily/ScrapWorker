@@ -609,6 +609,13 @@ class ScraperTests(unittest.TestCase):
         )
         self.assertEqual(text, "Zero null defects and undefined fit issues.")
 
+    def test_parse_description_markup_preserves_adjacent_inline_spans(self) -> None:
+        text, _ = scraper.parse_description_markup(
+            "<div><span>批发价</span><span>¥</span><span>88.00</span></div>"
+            "<div>Next item</div>"
+        )
+        self.assertEqual(text, "批发价¥88.00 Next item")
+
     def test_fetch_description_html_retries_numeric_code_with_abb_prefix(self) -> None:
         requested_urls: list[str] = []
 

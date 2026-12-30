@@ -417,6 +417,110 @@ class WorkerDesktopTests(unittest.TestCase):
         self.assertIn("warning", str(self.window.sub_progress_bar.cget("style")).casefold())
         self.assertIn("Uploaded product image 3/5", self.window.logs.get("1.0", "end"))
 
+    def test_start_upload_prompts_for_previously_uploaded_products(self) -> None:
+        self.window._uploaded_history = {"101": {"sku": "SKY-101", "status": "created"}}
+        self.window._upload_queue = {
+            "101": {"code": "101", "title": "Old"},
+            "202": {"code": "202", "title": "New"},
+        }
+        self.controller._state = "fetched"
+        with (
+            patch("worker_desktop.messagebox.askyesno", return_value=False) as prompt,
+            patch.object(self.controller, "start_upload", return_value=1234) as start_upload,
+        ):
+            self.window._start_upload(["101", "202"])
+        prompt.assert_called_once()
+        start_upload.assert_called_once()
+        self.assertEqual(start_upload.call_args.args[0], ["202"])
+
+        with (
+            patch("worker_desktop.messagebox.askyesno", return_value=True) as prompt,
+            patch.object(self.controller, "start_upload", return_value=1234) as start_upload,
+        ):
+            self.window._start_upload(["101", "202"])
+        prompt.assert_called_once()
+        self.assertEqual(start_upload.call_args.args[0], ["101", "202"])
+
+    def test_multi_batch_fetch_and_pipeline_queue_stay_enabled_after_done_or_running(self) -> None:
+        # After batch 1 completes, user can select & fetch more from results without re-searching.
+        self.controller._state = "completed"
+        self.window._items["results"] = [
+            {"code": "101", "title": "First"},
+            {"code": "202", "title": "Second"},
+        ]
+        self.window._items["fetched"] = [{"code": "101", "title": "First"}]
+        self.window._selected["results"] = {"202"}
+        self.window._selected["fetched"] = {"101"}
+        self.window._upload_queue = {"999": {"code": "999", "title": "Done"}}
+        self.controller._upload_outcomes = {"999": "created"}
+        self.window.create_number.set(1)
+        self.window._update_buttons()
+
+        self.assertEqual(str(self.window.fetch_button.cget("state")), "normal")
+        self.assertEqual(str(self.window.add_queue_button.cget("state")), "normal")
+
+        # Even while an upload is actively running, user can still add fetched items to pipeline!
+        self.controller._state = "running"
+        self.window._update_buttons()
+        self.assertEqual(str(self.window.add_queue_button.cget("state")), "normal")
+
+    def test_fetch_selected_allows_next_batch_and_merges_fetched_rows(self) -> None:
+        self.controller._state = "completed"
+        self.controller._results = [
+            {"code": "101", "title": "First"},
+            {"code": "202", "title": "Second"},
+        ]
+        self.controller._fetched_rows = {"101": ({"code": "101"}, {"SKU": "PRD-101"})}
+        with patch.object(self.controller, "_fetch_thread") as thread_mock:
+            self.controller.fetch_selected(["202"], 1, "https://cn2bd.com/owner")
+            thread_mock.assert_called_once()
+        # Existing fetched row is preserved while next batch starts!
+        self.assertIn("101", self.controller._fetched_rows)
+        self.assertEqual(self.controller._state, "fetching")
+
+    def test_add_to_queue_ignores_already_queued_history_items_and_formats_names(self) -> None:
+        self.window._uploaded_history = {
+            "101": {
+                "sku": "PRD-101",
+                "title": "Dragonfly Soft Leather Shoe",
+                "status": "created",
+                "uploaded_at": "2026-12-30 11:47:30",
+            },
+            "202": {
+                "sku": "PRD-202",
+                "title": "Business Casual Loafer",
+                "status": "skipped",
+                "uploaded_at": "2026-12-30 11:42:18",
+            },
+        }
+        self.window._upload_queue = {"101": {"code": "101", "title": "Dragonfly Soft Leather Shoe"}}
+        self.window._items["fetched"] = [
+            {"code": "101", "title": "Dragonfly Soft Leather Shoe"},
+            {"code": "303", "title": "Brand New Sneaker"},
+        ]
+        self.window._selected["fetched"] = {"101", "303"}
+        with (
+            patch.object(
+                self.controller,
+                "fetched_previews",
+                return_value=[
+                    {"code": "101", "title": "Dragonfly Soft Leather Shoe"},
+                    {"code": "303", "title": "Brand New Sneaker"},
+                ],
+            ),
+            patch("worker_desktop.messagebox.askyesno") as prompt,
+        ):
+            self.window._add_selected_to_queue()
+        # 101 is already queued and 303 is brand new -> NO false history popup!
+        prompt.assert_not_called()
+        self.assertIn("303", self.window._upload_queue)
+        self.assertIn("skipped 1 already queued", self.window._message_text.get())
+
+        # Readable list clearly separates Uploaded vs Exists on CN2BD with titles.
+        formatted = self.window._format_history_product_list(["101", "202"])
+        self.assertIn("1. [Uploaded] PRD-101 — Dragonfly Soft Leather Shoe (2026-12-30 11:47)", formatted)
+        self.assertIn("2. [Exists on CN2BD] PRD-202 — Business Casual Loafer (2026-12-30 11:42)", formatted)
+
 
 if __name__ == "__main__":
     unittest.main()

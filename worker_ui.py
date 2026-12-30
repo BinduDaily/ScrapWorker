@@ -1574,15 +1574,16 @@ class WorkerController:
         if len(codes) > fetch_number:
             raise ValueError("Selected products cannot exceed the fetch number.")
         with self._lock:
-            if self._state != "results":
+            if self._state in {"searching", "fetching", "starting", "running", "stopping"}:
+                raise ValueError("Wait for the current search, fetch, or upload step to finish.")
+            if not self._results:
                 raise ValueError("Search for products before fetching details.")
             by_code = {str(item.get("code")): item for item in self._results}
             if any(code not in by_code for code in codes):
                 raise ValueError("Selection contains a product outside the search results.")
             selected = [by_code[code] for code in codes]
             self._upload_url = normalized_upload_url
-            self._fetch_number = fetch_number
-            self._fetched_rows = {}
+            self._fetch_number = max(self._fetch_number, fetch_number)
             self._state = "fetching"
             self._progress = {
                 "phase": "fetch",
@@ -1639,11 +1640,13 @@ class WorkerController:
                     f"Fetched details for {completed_count}/{len(products)} product(s)",
                 )
         with self._lock:
-            self._fetched_rows = {
-                str(product.get("code")): completed[str(product.get("code"))]
-                for product in products
-                if str(product.get("code")) in completed
-            }
+            merged = dict(self._fetched_rows)
+            for product in products:
+                code = str(product.get("code"))
+                if code in completed:
+                    merged[code] = completed[code]
+            self._fetched_rows = merged
+            self._fetch_number = max(self._fetch_number, len(merged), len(products))
             if failures:
                 self._state = "fetched" if self._fetched_rows else "fetch_failed"
                 self._progress["message"] = (
@@ -1689,15 +1692,13 @@ class WorkerController:
         with self._lock:
             if self._state not in {"fetched", "failed", "stopped", "completed"}:
                 raise ValueError("Fetch and review products before uploading.")
-            if create_number > self._fetch_number:
-                raise ValueError("Create number cannot exceed the fetch number.")
             if not codes or len(set(codes)) != len(codes):
                 raise ValueError("Select one or more fetched products to upload.")
             if len(codes) > create_number:
                 raise ValueError("Upload selection cannot exceed the create number.")
             if any(code not in self._fetched_rows for code in codes):
                 raise ValueError("Upload selection contains an unfetched product.")
-            if self._state in {"failed", "stopped", "completed"} and any(
+            if any(
                 self._upload_outcomes.get(code) in {"created", "skipped"}
                 for code in codes
             ):
@@ -1834,6 +1835,7 @@ class WorkerController:
             self._stop_requested = False
             self._return_code = None
             self._upload_sku_to_code = upload_sku_to_code
+            self._upload_batch_codes = set(codes)
             for code in codes:
                 self._upload_outcomes[code] = "pending"
             self._state = "running"
@@ -1903,10 +1905,11 @@ class WorkerController:
                                             self._upload_reasons[code] = "Uploaded successfully"
                                         elif outcome_status == "skipped":
                                             self._upload_reasons[code] = "Already exists on CN2BD"
+                                        batch_codes = getattr(self, "_upload_batch_codes", None) or set(self._upload_outcomes)
                                         done_count = sum(
                                             1
-                                            for val in self._upload_outcomes.values()
-                                            if val in {"created", "skipped", "failed"}
+                                            for item_code in batch_codes
+                                            if self._upload_outcomes.get(item_code) in {"created", "skipped", "failed"}
                                         )
                                         self._progress["current"] = min(
                                             self._progress["total"], done_count

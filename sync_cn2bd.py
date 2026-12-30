@@ -1699,6 +1699,62 @@ def _search_index(
     return result == "match"
 
 
+def _find_existing_product(
+    driver: Any,
+    products_url: str,
+    row: dict[str, str],
+    sku: str,
+    By: Any,
+    StaleElementReferenceException: Any,
+    WebDriverWait: Any,
+    TimeoutException: Any,
+) -> tuple[str, str] | None:
+    """Check CN2BD for an existing product before creating categories or filling forms.
+
+    Order:
+    1. Slug
+    2. Product Name / Title
+    3. SKU
+    """
+    checks: list[tuple[str, str]] = []
+    slug = str(row.get("Slug", "") or "").strip()
+    title = str(row.get("Product Name", "") or "").strip()
+    if slug:
+        checks.append(("slug", slug))
+    if title:
+        checks.append(("title", title))
+    if sku and sku != "(unknown SKU)":
+        checks.append(("sku", sku))
+
+    for kind, value in checks:
+        try:
+            found = _search_index(
+                driver,
+                products_url,
+                value,
+                By,
+                StaleElementReferenceException,
+                WebDriverWait,
+                TimeoutException,
+            )
+        except SyncError as error:
+            low = _text(str(error))
+            if "session expired" in low:
+                raise
+            if kind in {"slug", "title"} and "multiple exact records" in low:
+                return (kind, value)
+            if kind in {"slug", "title"}:
+                print(
+                    f"Info: Pre-flight {kind} check for {sku} was inconclusive; "
+                    "continuing to next duplicate check."
+                )
+                continue
+            raise
+        if found:
+            return (kind, value)
+    return None
+
+
 def _category_parent_name(driver: Any, row: Any, By: Any) -> str | None:
     parent_labels = {"parent", "parent category", "parent category name"}
     for attribute in ("data-parent-category", "data-parent"):
@@ -2974,6 +3030,30 @@ def run_sync(
                 if generation_error:
                     raise SyncError(f"SKU generation failed: {generation_error}")
                 _validate_upload_row(row)
+                duplicate = _find_existing_product(
+                    driver,
+                    f"{active_owner_url}/products",
+                    row,
+                    sku,
+                    By,
+                    StaleElementReferenceException,
+                    WebDriverWait,
+                    parts[4],
+                )
+                if duplicate is not None:
+                    match_kind, match_value = duplicate
+                    skipped_products += 1
+                    if match_kind == "slug":
+                        reason = f"Duplicate slug already on CN2BD: {match_value}"
+                        print(f"Skipping duplicate product slug for SKU: {sku} ({match_value})")
+                    elif match_kind == "title":
+                        reason = f"Duplicate title already on CN2BD: {match_value}"
+                        print(f"Skipping duplicate product title for SKU: {sku} ({match_value})")
+                    else:
+                        reason = f"Duplicate SKU already on CN2BD: {match_value}"
+                        print(f"Skipping existing product SKU: {sku}")
+                    print(f"Product outcome: {sku} | skipped | {reason}")
+                    continue
                 path = category_path(row["Category"], keyword)
                 category, created_for_product = _ensure_category_path(
                     driver,
@@ -2983,20 +3063,6 @@ def run_sync(
                     parts,
                 )
                 created_categories += created_for_product
-                exists = _search_index(
-                    driver,
-                    f"{active_owner_url}/products",
-                    sku,
-                    By,
-                    StaleElementReferenceException,
-                    WebDriverWait,
-                    parts[4],
-                )
-                if exists:
-                    skipped_products += 1
-                    print(f"Skipping existing product SKU: {sku}")
-                    print(f"Product outcome: {sku} | skipped")
-                    continue
                 print(f"Creating product: {sku} - {row['Product Name']}")
                 _create_product(driver, row, category, timeout, parts)
                 created_products += 1
@@ -3009,7 +3075,7 @@ def run_sync(
                 ):
                     skipped_products += 1
                     print(f"Skipping duplicate product slug for SKU: {sku}")
-                    print(f"Product outcome: {sku} | skipped")
+                    print(f"Product outcome: {sku} | skipped | Duplicate slug already on CN2BD")
                     continue
 
                 failed_products += 1

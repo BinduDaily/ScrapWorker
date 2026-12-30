@@ -390,11 +390,12 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(
             events,
             [
+                ("search", "Sneaker", None),
+                ("search", "PRD-1", None),
                 ("search", "Shoes", None),
                 ("create-category", "Shoes", None),
                 ("search", "Sneakers", None),
                 ("create-category", "Sneakers", "Shoes"),
-                ("search", "PRD-1", None),
                 ("create-product", "PRD-1", "Sneakers"),
             ],
         )
@@ -553,7 +554,7 @@ class SyncTests(unittest.TestCase):
             {
                 "Category": "Shoes",
                 "SKU": sku,
-                "Product Name": sku,
+                "Product Name": f"Product {sku}",
                 "Price": "BDT 100.00",
             }
             for sku in ("PRD-EXISTS", "PRD-SLUG", "PRD-CREATED")
@@ -571,6 +572,126 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(events, ["PRD-SLUG", "PRD-CREATED"])
         self.assertIn("Skipping existing product SKU: PRD-EXISTS", output.getvalue())
         self.assertIn("skipped 2 duplicate product(s)", output.getvalue())
+
+    def test_preflight_checks_slug_then_title_then_sku_before_category_or_form(self) -> None:
+        calls: list[str] = []
+        created: list[str] = []
+        ensured_categories: list[str] = []
+
+        class FakeDriver:
+            current_url = "https://cn2bd.com/owner"
+
+            def __init__(self, options=None):
+                pass
+
+            def set_page_load_timeout(self, _timeout):
+                pass
+
+            def get(self, _url):
+                pass
+
+            def quit(self):
+                pass
+
+        class FakeWebDriver:
+            ChromeOptions = staticmethod(lambda: type("Opts", (), {"add_argument": lambda self, _a: None})())
+            Chrome = FakeDriver
+
+        class FakeWait:
+            def __init__(self, _driver, _timeout):
+                pass
+
+            def until(self, condition):
+                return condition(FakeDriver())
+
+        def fake_search(_driver, _url, term, *_args, **_kwargs):
+            calls.append(term)
+            if term == "dup-slug":
+                return True
+            if term == "dup-title-slug":
+                raise sync_cn2bd.SyncError(
+                    "CN2BD search results for 'dup-title-slug' were unverified."
+                )
+            if term == "Existing Title":
+                return True
+            return False
+
+        def fake_ensure_cat(_driver, path, *_args):
+            ensured_categories.append(path[-1])
+            return path[-1], 0
+
+        def fake_create_product(_driver, row, *_args):
+            created.append(row["SKU"])
+
+        parts = (
+            FakeWebDriver,
+            object(),
+            object(),
+            type("Stale", (Exception,), {}),
+            type("Timeout", (Exception,), {}),
+            type("WebDriverError", (Exception,), {}),
+            FakeWait,
+        )
+        rows = [
+            {"Category": "Shoes", "SKU": "S1", "Slug": "dup-slug", "Product Name": "Title 1", "Price": "BDT 100"},
+            {"Category": "Shoes", "SKU": "S2", "Slug": "dup-title-slug", "Product Name": "Existing Title", "Price": "BDT 100"},
+            {"Category": "Shoes", "SKU": "S3", "Slug": "fresh-slug", "Product Name": "Fresh Title", "Price": "BDT 100"},
+        ]
+        output = StringIO()
+        with (
+            patch("sync_cn2bd._selenium_components", return_value=parts),
+            patch("sync_cn2bd._search_index", side_effect=fake_search),
+            patch("sync_cn2bd._ensure_category_path", side_effect=fake_ensure_cat),
+            patch("sync_cn2bd._create_product", side_effect=fake_create_product),
+            redirect_stdout(output),
+        ):
+            sync_cn2bd.run_sync(rows, "sneakers")
+
+        # Slug checked first -> title checked on inconclusive slug -> SKU checked only for fresh row.
+        self.assertEqual(
+            calls,
+            ["dup-slug", "dup-title-slug", "Existing Title", "fresh-slug", "Fresh Title", "S3"],
+        )
+        # Category path and form creation skipped entirely for both duplicates!
+        self.assertEqual(len(ensured_categories), 1)
+        self.assertEqual(created, ["S3"])
+        self.assertIn("Duplicate slug already on CN2BD: dup-slug", output.getvalue())
+        self.assertIn("Duplicate title already on CN2BD: Existing Title", output.getvalue())
+
+    def test_preflight_treats_ambiguous_slug_or_title_as_duplicate_and_propagates_session_expired(self) -> None:
+        def fake_ambiguous(*_args, **_kwargs):
+            raise sync_cn2bd.SyncError("Multiple exact records found for 'same-title'.")
+
+        with patch("sync_cn2bd._search_index", side_effect=fake_ambiguous):
+            match = sync_cn2bd._find_existing_product(
+                object(),
+                "https://cn2bd.com/owner/products",
+                {"Slug": "", "Product Name": "same-title"},
+                "S9",
+                object(),
+                RuntimeError,
+                object(),
+                TimeoutError,
+            )
+        self.assertEqual(match, ("title", "same-title"))
+
+        def fake_expired(*_args, **_kwargs):
+            raise sync_cn2bd.SyncError("CN2BD session expired (redirected to the login page).")
+
+        with (
+            patch("sync_cn2bd._search_index", side_effect=fake_expired),
+            self.assertRaisesRegex(sync_cn2bd.SyncError, "session expired"),
+        ):
+            sync_cn2bd._find_existing_product(
+                object(),
+                "https://cn2bd.com/owner/products",
+                {"Slug": "any-slug", "Product Name": "any-title"},
+                "S9",
+                object(),
+                RuntimeError,
+                object(),
+                TimeoutError,
+            )
 
     def test_category_parent_column_is_read_for_link_verification(self) -> None:
         class FakeCell:
@@ -1047,6 +1168,40 @@ class SyncTests(unittest.TestCase):
             'src="https://cbu01.alicdn.com/detail.jpg"></div>'
         )
         actual = (
+            '<p><img src="https://cbu01.alicdn.com/detail.jpg"></p>'
+        )
+        driver = type(
+            "FakeDriver",
+            (),
+            {
+                "find_elements": lambda self, _by, _selector: [control],
+                "execute_script": lambda self, _script, _control: actual,
+            },
+        )()
+
+        sync_cn2bd._verify_description_field(driver, expected, By)
+
+    def test_description_verification_accepts_merged_adjacent_inline_spans(self) -> None:
+        class FakeControl:
+            tag_name = "div"
+
+            def is_displayed(self):
+                return True
+
+            def is_enabled(self):
+                return True
+
+            def get_attribute(self, name):
+                return "true" if name == "contenteditable" else None
+
+        control = FakeControl()
+        expected = (
+            "<div><span>批发价</span><span>¥</span><span>88.00</span></div>"
+            '<p><img src="https://cbu01.alicdn.com/detail.jpg"></p>'
+        )
+        # TipTap/ProseMirror strips <span> wrappers and merges adjacent text nodes.
+        actual = (
+            "<p>批发价¥88.00</p>"
             '<p><img src="https://cbu01.alicdn.com/detail.jpg"></p>'
         )
         driver = type(

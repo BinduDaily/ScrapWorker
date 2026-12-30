@@ -850,11 +850,18 @@ def parse_description_markup(markup: str) -> tuple[str, list[str]]:
     parser = ProductPageParser()
     parser.feed(markup)
     ignored_tags = {"script", "style", "template", "svg", "noscript"}
+    block_tags = {
+        "article", "blockquote", "br", "caption", "div", "footer", "h1", "h2",
+        "h3", "h4", "header", "hr", "li", "ol", "p", "section", "table",
+        "tbody", "td", "th", "thead", "tr", "ul",
+    }
     text_parts: list[str] = []
 
     def collect(node: HtmlNode) -> None:
         if node.tag in ignored_tags:
             return
+        if node.tag in block_tags:
+            text_parts.append(" ")
         for child in node.children:
             if isinstance(child, str):
                 stripped = child.strip().lower()
@@ -863,9 +870,11 @@ def parse_description_markup(markup: str) -> tuple[str, list[str]]:
                 text_parts.append(child)
             else:
                 collect(child)
+        if node.tag in block_tags:
+            text_parts.append(" ")
 
     collect(parser.root)
-    text = re.sub(r"\s+", " ", " ".join(text_parts)).strip(" \t\r\n|")
+    text = re.sub(r"\s+", " ", "".join(text_parts)).strip(" \t\r\n|")
     text = re.sub(r"^[\\|/.\s]+$", "", text).strip()
     if text.lower() in {"null", "undefined"}:
         text = ""
