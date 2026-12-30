@@ -1,0 +1,28 @@
+# Release Notes & Patch History — Scrapy - the scrapper
+
+- **Product:** Scrapy - the scrapper
+- **Latest Version:** `1.0.1`
+- **Release Date:** `30 December 2026`
+- **Copyright:** `© 2026 Fintech Point`
+
+---
+
+## v1.0.1 — 30 December 2026 (Patch)
+- **Fixed fetch hang (`Fetching · 0%`) in modular builds (`buddy/` & `Scrapy_Deploy/`):**
+  - Restored exact original helper signatures in `buddy/scraper/extractors.py` (`first_present(*values)`, `value_text`, `_decimal_value` with `৳` stripping, `_image_urls(*sources)`), fixing `TypeError: argument of type 'NoneType' is not a container or iterable` during `fetch_product_details()`.
+- **Hardened `_fetch_thread()` across all 3 folders:**
+  - Now catches unexpected `Exception` errors, logs `{type(error).__name__}: {error}`, persists to `worker_errors.log`, and always transitions cleanly out of `"fetching"` instead of hanging silently.
+- **Added regression test:** `test_extractor_helpers_match_original_signatures_and_fetch_never_hangs`.
+- **Rebuilt & updated:** `scrapy-the-scrapper_1.0.1_all.deb` and user-level `~/.local/bin/scrapy`.
+
+---
+
+## v1.0.0 — 30 December 2026 (Initial Official Release)
+- **Official Brand Identity:** Python Blue (`#3776AB`), Python Yellow (`#FFD43B`), Dark Navy (`#0F172A`), and Gray (`#64748B`), with official app icons (`16–512px`), `favicon.ico`, logo mark, and horizontal lockup.
+- **SkyBuy Scraper Hardening:** Gallery vs. description image isolation, seller ID & scores, bundle/wholesale pricing, `abb-` description API fallback, and block-aware inline-`<span>` HTML parsing (fixes Dragonfly `397/415` mismatch).
+- **CN2BD Filament v4 Sync:** Rich-editor Alpine resolver + ProseMirror state sync, `_js_click` / `_js_set_value` hardening, FilePond upload grace window, stale-toast filtering, and table search fix.
+- **Smart Duplicate Detection:** Local upload history prompt first (with recognizable `[Uploaded]` vs `[Exists on CN2BD]` product labels and timestamps), followed by live pre-flight CN2BD checks strictly in order **Slug → Title → SKU** before creating categories or filling forms.
+- **Continuous Multi-Batch Pipeline:** Fetch additional batches from existing results without re-searching, stage more fetched products into the queue even while an upload is running, and track per-batch progress accurately.
+- **SKU Mode Management:** Choose between `generate` (`SHOP-CCCBBBPPPVVV` matrix) and `original` (preserve scraped SKUs) in Settings with live preview.
+- **WCAG 2.2 AAA Desktop UI:** Light & Dark mode with flat hairline borders, zero nested solid boxes, vivid focus rings, `>= 7.0:1` text/button contrast, keyboard navigation, SL columns, zebra striping, smooth scrolling, and continuous + semantic sub-progress bars.
+- **Security:** Atomic `0o600` `.env` & history writes, strict HTTPS/host/SSRF/magic-bytes validation, formula-neutralized CSV export, and redacted rotating error logs.

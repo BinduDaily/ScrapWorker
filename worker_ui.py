@@ -1627,9 +1627,9 @@ class WorkerController:
                         f"{len(json.loads(rows[0]['Specifications']))} specifications, "
                         f"{len(json.loads(rows[0]['Variants']))} variants."
                     )
-                except (scraper.ScrapeError, sync_cn2bd.SyncError, OSError, ValueError) as error:
+                except Exception as error:
                     failures.append(code)
-                    detail = f"Fetch failed for {code}: {error}"
+                    detail = f"Fetch failed for {code}: {type(error).__name__}: {error}"
                     failure_details.append(detail)
                     self._append_log(detail)
                 completed_count += 1

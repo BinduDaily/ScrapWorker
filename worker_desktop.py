@@ -211,13 +211,31 @@ def _estimate_product_fraction(message: str) -> float:
     return 0.0
 
 
+APP_NAME = "Scrapy - the scrapper"
+APP_VERSION = "1.0.1"
+APP_PUBLISHER = "Fintech Point"
+APP_COPYRIGHT = "© 2026 Fintech Point"
+APP_RELEASE_DATE = "30 December 2026"
+ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+
+
 class WorkerDesktopWindow(ttk.Window):
     def __init__(self, controller: worker_ui.WorkerController | None = None) -> None:
         self._theme_name = _load_theme_pref()
         super().__init__(themename=_THEMES[self._theme_name]["ttk"])
-        self.title("SkyCast · CN2BD Worker")
+        self.title(f"{APP_NAME} · v{APP_VERSION}")
         self.geometry("1440x920")
         self.minsize(1080, 720)
+        self._app_icon_photo: ImageTk.PhotoImage | None = None
+        self._logo_mark_photo: ImageTk.PhotoImage | None = None
+        try:
+            icon_path = ASSETS_DIR / "app_icon.png"
+            if icon_path.exists():
+                with Image.open(icon_path) as icon_img:
+                    self._app_icon_photo = ImageTk.PhotoImage(icon_img.convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS))
+                self.iconphoto(True, self._app_icon_photo)
+        except Exception:
+            pass
 
         self.controller = controller or worker_ui.WorkerController()
         self.base_url = tk.StringVar(value=DEFAULT_BASE_URL)
@@ -838,14 +856,24 @@ class WorkerDesktopWindow(ttk.Window):
         header.grid_columnconfigure(0, weight=1)
         branding = ttk.Frame(header)
         branding.grid(row=0, column=0, sticky="w")
+        try:
+            mark_path = ASSETS_DIR / "logo_mark.png"
+            if mark_path.exists():
+                with Image.open(mark_path) as mark_img:
+                    self._logo_mark_photo = ImageTk.PhotoImage(
+                        mark_img.convert("RGBA").resize((30, 30), Image.Resampling.LANCZOS)
+                    )
+                ttk.Label(branding, image=self._logo_mark_photo).pack(side="left", padx=(0, 8))
+        except Exception:
+            pass
         ttk.Label(
-            branding, text="SKYCAST", style="BrandBadge.TLabel"
+            branding, text=f"v{APP_VERSION}", style="BrandBadge.TLabel"
         ).pack(side="left", padx=(0, 8))
         ttk.Label(
-            branding, text="CN2BD Worker Manager", style="AppTitle.TLabel"
+            branding, text=APP_NAME, style="AppTitle.TLabel"
         ).pack(side="left", padx=(0, 10))
         ttk.Label(
-            branding, text="Search · review · queue · upload", style="Muted.TLabel"
+            branding, text=f"{APP_COPYRIGHT} · {APP_RELEASE_DATE}", style="Muted.TLabel"
         ).pack(side="left")
         right_badges = ttk.Frame(header)
         right_badges.grid(row=0, column=1, sticky="e")
@@ -1538,11 +1566,18 @@ class WorkerDesktopWindow(ttk.Window):
         )
         self.sku_matrix_status.pack(side="left", padx=12)
 
-        # Card 3: Storage summary
+        # Card 3: About & storage summary
         files_bar = ttk.Labelframe(
-            parent, text="  Local config files  ", padding=(14, 7), style="Card.TLabelframe"
+            parent, text="  About & local config files  ", padding=(14, 7), style="Card.TLabelframe"
         )
         files_bar.grid(row=2, column=0, sticky="ew")
+        ttk.Label(
+            files_bar,
+            text=(
+                f"{APP_NAME} · v{APP_VERSION} · Released {APP_RELEASE_DATE} · {APP_COPYRIGHT}"
+            ),
+            style="CardBold.TLabel",
+        ).pack(anchor="w", pady=(0, 2))
         ttk.Label(
             files_bar,
             text=(
