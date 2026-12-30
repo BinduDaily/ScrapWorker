@@ -1,9 +1,21 @@
 # Release Notes & Patch History — Scrapy - the scrapper
 
 - **Product:** Scrapy - the scrapper
-- **Latest Version:** `1.0.1`
+- **Latest Version:** `1.0.3`
 - **Release Date:** `30 December 2026`
 - **Copyright:** `© 2026 Fintech Point`
+
+---
+
+## v1.0.3 — 30 December 2026 (Patch)
+- **Fixed silent no-op uploads in modular builds (`buddy/` & `Scrapy_Deploy/`):** added missing `__main__` guards in `buddy/sync/cli.py` and `buddy/scraper/exporter.py`, and propagated `PYTHONPATH=ROOT/src` into child upload subprocess.
+- **Repository hygiene:** standardized `.gitignore` and untracked `__pycache__/*.pyc` and `worker_errors.log`.
+- **Rebuilt package:** `scrapy-the-scrapper_1.0.3_all.deb` (supersedes `1.0.2`).
+
+---
+
+## v1.0.2 — 30 December 2026 (Patch)
+- **Performance optimizations:** concurrent image downloads (`ThreadPoolExecutor`), lighter Chrome flags, zero-JSON tuple polling signatures, adaptive `250ms`/`750ms` polling, LRU thumbnail cache (`160`), and mtime-cached `load_uploaded_history()`.
 
 ---
 

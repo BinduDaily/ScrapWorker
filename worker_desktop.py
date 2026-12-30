@@ -215,7 +215,7 @@ def _estimate_product_fraction(message: str) -> float:
 
 
 APP_NAME = "Scrapy - the scrapper"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.3"
 APP_PUBLISHER = "Fintech Point"
 APP_COPYRIGHT = "© 2026 Fintech Point"
 APP_RELEASE_DATE = "30 December 2026"

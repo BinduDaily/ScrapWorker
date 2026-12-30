@@ -1,4 +1,41 @@
+# Secrets & local environment
 .env
-/worker_errors.log
-/worker_debug.log
-/worker_success.log
+.env.*
+!.env.example
+
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Build & release artifacts
+build/
+dist/
+*.deb
+
+# Logs & local runtime databases
+*.log
+*.log.*
+worker_errors.log
+worker_debug.log
+worker_success.log
+*.db
+*.db-wal
+*.db-shm
+uploaded_history.json
+sku_matrix.json
+ui_prefs.json
+
+# OS & editor temp files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
