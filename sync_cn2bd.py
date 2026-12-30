@@ -3051,7 +3051,9 @@ def _create_product(
                             values[dst] = _weight_kg(text_val)
                         elif dst == "form.description" and text_val:
                             values[dst] = (
-                                scraper.sanitize_description_html(text_val)
+                                scraper.sanitize_description_html(
+                                    text_val, product_title=row.get("Product Name", "")
+                                )
                                 if "<" in text_val
                                 else text_val
                             )
@@ -3059,6 +3061,52 @@ def _create_product(
                             values[dst] = text_val
                     else:
                         values[dst] = _field_mapping_mod.apply_transform(raw_val, transform)
+            if _field_mapping_mod.is_field_enabled(field_mapping, "form.description"):
+                desc_mode = str(field_mapping.get("description_mode", "clean") or "clean").lower()
+                raw_desc_html = row.get("Description HTML", "").strip()
+                raw_desc_text = row.get("Description", "").strip()
+                title = row.get("Product Name", "").strip()
+                if desc_mode == "clean":
+                    parsed_text, parsed_imgs = (
+                        scraper.parse_description_markup(raw_desc_html)
+                        if raw_desc_html
+                        else ("", [])
+                    )
+                    desc_imgs = list(parsed_imgs)
+                    if not desc_imgs and row.get("Description Images"):
+                        extra = _json_cell(row.get("Description Images", ""), [], "description images")
+                        if isinstance(extra, list):
+                            desc_imgs = [str(u).strip() for u in extra if str(u).strip()]
+                    specs_obj = _json_cell(row.get("Specifications", ""), {}, "specifications")
+                    exclude_fn = (
+                        _field_mapping_mod.is_internal_spec_key
+                        if field_mapping.get("exclude_internal_specs", True)
+                        else None
+                    )
+                    rebuilt = scraper.build_clean_description_html(
+                        title,
+                        raw_desc_text or parsed_text,
+                        specs_obj if isinstance(specs_obj, dict) else None,
+                        desc_imgs,
+                        exclude_internal_key=exclude_fn,
+                    )
+                    if rebuilt:
+                        values["form.description"] = rebuilt
+                    elif raw_desc_html:
+                        values["form.description"] = scraper.sanitize_description_html(
+                            raw_desc_html, product_title=title
+                        )
+                elif desc_mode == "plain":
+                    plain_text = raw_desc_text or (
+                        scraper.parse_description_markup(raw_desc_html)[0]
+                        if raw_desc_html
+                        else ""
+                    )
+                    values["form.description"] = plain_text
+                elif desc_mode == "sanitized" and raw_desc_html:
+                    values["form.description"] = scraper.sanitize_description_html(
+                        raw_desc_html, product_title=title
+                    )
             for field_id in list(values.keys()):
                 if not _field_mapping_mod.is_field_enabled(field_mapping, field_id):
                     values[field_id] = ""

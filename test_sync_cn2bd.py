@@ -1077,8 +1077,7 @@ class SyncTests(unittest.TestCase):
 
         self.assertEqual(
             values["form.description"],
-            '<div><img src="https://cbu01.alicdn.com/detail.jpg" '
-            'style="display:block;width:100%;height:auto"></div>',
+            '<div><img src="https://cbu01.alicdn.com/detail.jpg"></div>',
         )
 
     def test_description_html_is_inserted_into_rich_editor(self) -> None:

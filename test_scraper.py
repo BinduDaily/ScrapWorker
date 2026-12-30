@@ -340,14 +340,16 @@ class ScraperTests(unittest.TestCase):
         sanitized = scraper.sanitize_description_html(
             '<div><script>alert("bad")</script>'
             '<img src="https://cbu01.alicdn.com/detail.jpg" '
-            'onerror="alert(1)" style="display:block;width:100%">'
-            '<a href="javascript:alert(1)">Details</a></div>'
+            'onerror="alert(1)" width="790" height="500" style="display:block;width:100%;color:#777">'
+            '<a href="javascript:alert(1)">Details</a></div>',
+            product_title="Leather Shoe",
         )
 
+        # Strips active markup, fixed pixel width/height, risky color/display, and dead <a> wrapper; adds alt!
         self.assertEqual(
             sanitized,
             '<div><img src="https://cbu01.alicdn.com/detail.jpg" '
-            'style="display:block;width:100%"><a>Details</a></div>',
+            'alt="Leather Shoe — detail view 1">Details</div>',
         )
 
     def test_description_parser_rejects_backslash_placeholder_garbage(self) -> None:
@@ -434,17 +436,45 @@ class ScraperTests(unittest.TestCase):
             '<a href="https://skybuybd.com/product/abb-1">Valid</a>'
             '<a href="https://skybuybd.com:8443/bad">Odd port</a>'
             '<a href="https://skybuybd.com/\\bad">Backslash</a>'
-            '<p style="color:#111;margin:-20px;position:fixed;display:block">Text</p>'
+            '<p style="display:none">Hidden secret</p>'
+            '<p style="color:#111;background-color:#eee;font-size:9px;margin:-20px;position:fixed;display:block;text-align:center">Text</p>'
             '</div>'
         )
 
         self.assertNotIn("sneaky.jpg", sanitized)
+        self.assertNotIn("Hidden secret", sanitized)
         self.assertIn('rel="noopener noreferrer"', sanitized)
         self.assertNotIn(":8443", sanitized)
         self.assertNotIn("\\bad", sanitized)
         self.assertNotIn("margin:-20px", sanitized)
         self.assertNotIn("position:fixed", sanitized)
-        self.assertIn('style="color:#111;display:block"', sanitized)
+        self.assertNotIn("color:", sanitized)
+        self.assertNotIn("background-color:", sanitized)
+        self.assertNotIn("font-size:", sanitized)
+        self.assertNotIn("display:", sanitized)
+        self.assertIn('style="text-align:center"', sanitized)
+
+    def test_build_clean_description_html_produces_semantic_wcag_markup(self) -> None:
+        import field_mapping
+
+        html_out = scraper.build_clean_description_html(
+            "School Shoes",
+            'Soft leather school shoes.\n{"styleType":"offer-type-1","items":"123,456","usemap":"_sdmap_0"}',
+            {"Material": "Leather", "SKU": "PRD-1", "Shop ID": "SHP-1", "Color": "Black"},
+            ["https://cbu01.alicdn.com/img1.jpg", "http://insecure.example/bad.jpg"],
+            exclude_internal_key=field_mapping.is_internal_spec_key,
+        )
+        self.assertIn("<h2>Product Overview</h2>", html_out)
+        self.assertIn("<p>Soft leather school shoes.</p>", html_out)
+        self.assertNotIn("offer-type-1", html_out)
+        self.assertNotIn("_sdmap_0", html_out)
+        self.assertIn("<h3>Key Specifications</h3>", html_out)
+        self.assertIn("<td>Material</td><td>Leather</td>", html_out)
+        self.assertIn("<td>Color</td><td>Black</td>", html_out)
+        self.assertNotIn("SKU", html_out)
+        self.assertNotIn("Shop ID", html_out)
+        self.assertIn('<h3>Product Details</h3><p><img src="https://cbu01.alicdn.com/img1.jpg" alt="School Shoes — detail view 1"></p>', html_out)
+        self.assertNotIn("insecure.example", html_out)
 
     def test_csv_formula_neutralization_preserves_negative_numbers(self) -> None:
         products = [

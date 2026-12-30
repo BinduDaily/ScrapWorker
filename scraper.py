@@ -943,8 +943,14 @@ def parse_description_markup(markup: str) -> tuple[str, list[str]]:
     return text, images
 
 
-def sanitize_description_html(markup: str) -> str:
-    """Keep useful rich-description markup while dropping unsafe elements."""
+_HIDDEN_STYLE_RE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def sanitize_description_html(markup: str, *, product_title: str = "") -> str:
+    """Keep useful rich-description markup while enforcing WCAG 2.2 AA & safety."""
     parser = ProductPageParser()
     parser.feed(markup)
     allowed_tags = {
@@ -957,16 +963,16 @@ def sanitize_description_html(markup: str) -> str:
         "area", "embed", "form", "iframe", "map", "noscript", "object", "script", "style",
         "svg", "template",
     }
-    allowed_attributes = {"alt", "height", "href", "src", "title", "width"}
+    allowed_attributes = {"alt", "href", "src", "title"}
     allowed_style = {
-        "background-color", "color", "display", "font-size", "font-style",
-        "font-weight", "height", "margin", "margin-bottom", "margin-top",
-        "max-width", "text-align", "vertical-align", "width",
+        "font-style", "font-weight", "margin", "margin-bottom", "margin-top",
+        "max-width", "text-align", "vertical-align",
     }
     non_negative_style = {
-        "height", "margin", "margin-bottom", "margin-top", "max-width", "width",
+        "margin", "margin-bottom", "margin-top", "max-width",
     }
     output: list[str] = []
+    image_counter = 0
 
     def safe_url(attribute: str, value: str) -> str:
         raw = value.strip()
@@ -1012,14 +1018,11 @@ def sanitize_description_html(markup: str) -> str:
             ):
                 if name in non_negative_style and re.search(r"(?:^|\s)-", content):
                     continue
-                if name == "display" and content.lower() not in {
-                    "block", "inline", "inline-block", "flex", "table", "none",
-                }:
-                    continue
                 declarations.append(f"{name}:{content}")
         return ";".join(declarations)
 
     def render(node: HtmlNode) -> None:
+        nonlocal image_counter
         for child in node.children:
             if isinstance(child, str):
                 cleaned = _strip_sdmap_widgets(child)
@@ -1029,11 +1032,16 @@ def sanitize_description_html(markup: str) -> str:
             tag = child.tag.lower()
             if tag in blocked_tags:
                 continue
+            raw_style = str(child.attrs.get("style") or "")
+            if raw_style and _HIDDEN_STYLE_RE.search(raw_style):
+                continue
             if tag not in allowed_tags:
                 render(child)
                 continue
             attributes: list[str] = []
             has_href = False
+            has_alt = False
+            has_src = False
             for name, raw_value in child.attrs.items():
                 name = name.lower()
                 value = str(raw_value or "").strip()
@@ -1045,20 +1053,30 @@ def sanitize_description_html(markup: str) -> str:
                         continue
                     if tag == "a" and name == "href":
                         has_href = True
+                    if tag == "img" and name == "src":
+                        has_src = True
                 elif name == "style":
                     value = safe_style(value)
                     if not value:
                         continue
                     value = html.escape(value, quote=True)
                 elif name in allowed_attributes and name not in {"href", "src"}:
-                    if name in {"width", "height"} and not re.fullmatch(
-                        r"\d{1,4}", value
-                    ):
-                        continue
+                    if tag == "img" and name == "alt":
+                        has_alt = True
                     value = html.escape(value, quote=True)
                 else:
                     continue
                 attributes.append(f' {name}="{value}"')
+            if tag == "a" and not has_href:
+                render(child)
+                continue
+            if tag == "img":
+                if not has_src:
+                    continue
+                image_counter += 1
+                if not has_alt and product_title.strip():
+                    alt_text = f"{product_title.strip()} — detail view {image_counter}"
+                    attributes.append(f' alt="{html.escape(alt_text, quote=True)}"')
             if has_href:
                 attributes.append(' rel="noopener noreferrer"')
             output.append(f"<{tag}{''.join(attributes)}>")
@@ -1068,6 +1086,79 @@ def sanitize_description_html(markup: str) -> str:
 
     render(parser.root)
     return "".join(output).strip()
+
+
+def build_clean_description_html(
+    title: str,
+    description_text: str = "",
+    specifications: dict[str, Any] | None = None,
+    images: list[str] | None = None,
+    *,
+    exclude_internal_key: Any | None = None,
+    max_images: int = 20,
+) -> str:
+    """Build readable, semantic, WCAG 2.2 AA product description HTML for TipTap/CN2BD."""
+    parts: list[str] = []
+    clean_title = " ".join(str(title or "").split()).strip() or "Product"
+
+    # 1. Overview paragraphs (strip _sdmap_ JSON & placeholder garbage)
+    raw_text = _strip_sdmap_widgets(str(description_text or "")).strip()
+    paragraphs = [
+        re.sub(r"\s+", " ", p).strip()
+        for p in re.split(r"(?:\r?\n\s*){2,}|\r?\n+", raw_text)
+        if p and re.search(r"[^\W\d_]", p, flags=re.UNICODE)
+    ]
+    if paragraphs:
+        parts.append("<h2>Product Overview</h2>")
+        for para in paragraphs:
+            parts.append(f"<p>{html.escape(para, quote=False)}</p>")
+
+    # 2. Key Specifications table (excludes internal IDs when filter provided)
+    spec_rows: list[tuple[str, str]] = []
+    if isinstance(specifications, dict):
+        for k, v in specifications.items():
+            key_text = " ".join(str(k or "").split()).strip()
+            val_text = " ".join(str(v or "").split()).strip()
+            if not key_text or not val_text:
+                continue
+            if callable(exclude_internal_key) and exclude_internal_key(key_text):
+                continue
+            spec_rows.append((key_text, val_text))
+    if spec_rows:
+        parts.append("<h3>Key Specifications</h3>")
+        parts.append("<table><thead><tr><th>Feature</th><th>Details</th></tr></thead><tbody>")
+        for key_text, val_text in spec_rows:
+            parts.append(
+                f"<tr><td>{html.escape(key_text, quote=False)}</td>"
+                f"<td>{html.escape(val_text, quote=False)}</td></tr>"
+            )
+        parts.append("</tbody></table>")
+
+    # 3. Detail gallery images with descriptive alt text (HTTPS skybuybd/alicdn only)
+    safe_images: list[str] = []
+    for raw_url in images or []:
+        url = _safe_public_url(str(raw_url or "").strip())
+        if not url or url in safe_images:
+            continue
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "https" and (
+            host == "skybuybd.com"
+            or host.endswith(".skybuybd.com")
+            or host == "alicdn.com"
+            or host.endswith(".alicdn.com")
+        ):
+            safe_images.append(url)
+        if len(safe_images) >= max_images:
+            break
+    if safe_images:
+        parts.append("<h3>Product Details</h3>")
+        for idx, url in enumerate(safe_images, start=1):
+            alt = html.escape(f"{clean_title} — detail view {idx}", quote=True)
+            src = html.escape(url, quote=True)
+            parts.append(f'<p><img src="{src}" alt="{alt}"></p>')
+
+    return "".join(parts).strip()
 
 
 def fetch_product_details_batch(

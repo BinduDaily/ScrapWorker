@@ -28,6 +28,8 @@ TRANSFORMS: tuple[str, ...] = (
     "json",
 )
 
+DESCRIPTION_MODES: tuple[str, ...] = ("clean", "sanitized", "plain")
+
 INTERNAL_SPEC_KEYS: frozenset[str] = frozenset(
     {
         "id",
@@ -206,6 +208,7 @@ def default_mapping() -> dict[str, Any]:
         "exclude_internal_specs": True,
         "include_seller_in_specs": False,
         "include_seller_ratings_in_specs": False,
+        "description_mode": "clean",
         "source_fields": [
             {"path": f, "type": "field", "sample": ""}
             for f in SKYBUY_SOURCE_FIELDS
@@ -276,6 +279,8 @@ def validate_mapping(raw: dict[str, Any] | None) -> dict[str, Any]:
     base["include_seller_ratings_in_specs"] = bool(
         raw.get("include_seller_ratings_in_specs", False)
     )
+    desc_mode = str(raw.get("description_mode", "clean") or "clean").strip().lower()
+    base["description_mode"] = desc_mode if desc_mode in DESCRIPTION_MODES else "clean"
     raw_fields = raw.get("fields")
     if isinstance(raw_fields, dict):
         for key, spec in base["fields"].items():
