@@ -32,6 +32,12 @@ class WorkerDesktopTests(unittest.TestCase):
         history_patch = patch("worker_ui.load_uploaded_history", return_value={})
         history_patch.start()
         self.addCleanup(history_patch.stop)
+        mapping_patch = patch(
+            "worker_desktop.field_mapping.load_mapping",
+            return_value=worker_desktop.field_mapping.default_mapping(),
+        )
+        mapping_patch.start()
+        self.addCleanup(mapping_patch.stop)
         theme_patch = patch("worker_desktop._load_theme_pref", return_value="light")
         theme_patch.start()
         self.addCleanup(theme_patch.stop)
@@ -62,10 +68,13 @@ class WorkerDesktopTests(unittest.TestCase):
     def test_tkinter_shell_uses_bootstrap_theme_and_separate_pages(self) -> None:
         self.assertEqual(self.window.style.theme.name, "flatly")
         self.assertEqual(self.window.workspace_tabs.index("end"), 4)
-        self.assertEqual(set(self.window._page_frames), {"workflow", "settings", "activity"})
+        self.assertEqual(
+            set(self.window._page_frames),
+            {"workflow", "mapping", "settings", "activity"},
+        )
         self.assertEqual(
             set(self.window.nav_buttons),
-            {"workflow", "settings", "activity"},
+            {"workflow", "mapping", "settings", "activity"},
         )
 
     def test_selection_and_fetch_limits_enable_only_valid_fetch(self) -> None:
@@ -520,6 +529,39 @@ class WorkerDesktopTests(unittest.TestCase):
         formatted = self.window._format_history_product_list(["101", "202"])
         self.assertIn("1. [Uploaded] PRD-101 — Dragonfly Soft Leather Shoe (2026-12-30 11:47)", formatted)
         self.assertIn("2. [Exists on CN2BD] PRD-202 — Business Casual Loafer (2026-12-30 11:42)", formatted)
+
+    def test_field_mapping_defaults_toggle_and_upload_forwarding(self) -> None:
+        defaults = self.window._collect_field_mapping()
+        self.assertEqual(defaults["shop_name"], "China")
+        self.assertEqual(defaults["shop_code"], "SKY")
+        self.assertTrue(defaults["auto_create_shop"])
+        self.assertTrue(defaults["exclude_internal_specs"])
+        self.assertFalse(defaults["include_seller_in_specs"])
+        self.assertFalse(defaults["include_seller_ratings_in_specs"])
+
+        # Select & toggle a mapping row and override its source field.
+        self.window._mapping_table.selection_set("form.barcode")
+        self.window._on_mapping_row_selected()
+        self.window._mapping_row_enabled.set(False)
+        self.window._mapping_row_source.set("GTIN")
+        self.window._apply_mapping_row()
+
+        updated = self.window._collect_field_mapping()
+        self.assertFalse(updated["fields"]["form.barcode"]["enabled"])
+        self.assertEqual(updated["fields"]["form.barcode"]["source"], "GTIN")
+
+        # Verify _start_upload forwards the collected field_mapping to controller.
+        self.window.map_shop_name.set("Factory Direct")
+        self.window.map_shop_code.set("FD01")
+        self.window._upload_queue = {"101": {"code": "101", "title": "First"}}
+        self.controller._state = "fetched"
+        with patch.object(self.controller, "start_upload", return_value=1234) as start_upload:
+            self.window._start_upload(["101"])
+        passed = start_upload.call_args.kwargs["field_mapping"]
+        self.assertEqual(passed["shop_name"], "Factory Direct")
+        self.assertEqual(passed["shop_code"], "FD01")
+        self.assertFalse(passed["fields"]["form.barcode"]["enabled"])
+        self.assertEqual(passed["fields"]["form.barcode"]["source"], "GTIN")
 
 
 if __name__ == "__main__":

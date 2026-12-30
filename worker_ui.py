@@ -1693,6 +1693,7 @@ class WorkerController:
         username: str | None = None,
         password: str | None = None,
         sku_settings: dict[str, Any] | None = None,
+        field_mapping: dict[str, Any] | None = None,
     ) -> int:
         create_number = parse_limit(create_number, "Create number")
         username = username.strip() if username is not None else ""
@@ -1772,6 +1773,12 @@ class WorkerController:
             ]
             if username and password:
                 command.append("--credentials-stdin")
+            if field_mapping is not None:
+                mapping_path = Path(temp_dir.name) / "field_mapping.json"
+                mapping_path.write_text(
+                    json.dumps(field_mapping, ensure_ascii=False), encoding="utf-8"
+                )
+                command.extend(["--field-mapping", str(mapping_path)])
             try:
                 process = subprocess.Popen(
                     command,

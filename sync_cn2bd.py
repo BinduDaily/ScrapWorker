@@ -21,6 +21,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+import field_mapping as _field_mapping_mod
 import scraper
 
 
@@ -2213,8 +2214,15 @@ def _set_control_value(control: Any, value: str) -> None:
     control.send_keys(value)
 
 
-def _seller_spec_pairs(row: dict[str, str]) -> list[tuple[str, str]]:
-    """Build specification key/value pairs for extracted SkyBuy seller info."""
+def _seller_spec_pairs(
+    row: dict[str, str],
+    *,
+    include_identity: bool = False,
+    include_ratings: bool = False,
+) -> list[tuple[str, str]]:
+    """Build optional seller specification pairs (excluded by default for clean specs)."""
+    if not include_identity and not include_ratings:
+        return []
     raw_info = row.get("Seller Info", "")
     info = _json_cell(raw_info, {}, "seller info") if raw_info else {}
     if not isinstance(info, dict):
@@ -2223,14 +2231,23 @@ def _seller_spec_pairs(row: dict[str, str]) -> list[tuple[str, str]]:
         source_data = _json_cell(row.get("Source Data", ""), {}, "source data")
         if isinstance(source_data, dict) and isinstance(source_data.get("vendor"), dict):
             info = dict(source_data["vendor"])
-    mapping = (
-        ("Seller ID", info.get("id") or row.get("Seller ID", "")),
-        ("Seller Store", info.get("store_name") or info.get("name") or row.get("Seller Name", "")),
-        ("Seller Level", info.get("level")),
-        ("Seller Item Score", info.get("item_score")),
-        ("Seller Delivery Score", info.get("delivery_score")),
-        ("Seller Service Score", info.get("service_score")),
-    )
+    mapping: list[tuple[str, Any]] = []
+    if include_identity:
+        mapping.extend(
+            (
+                ("Seller ID", info.get("id") or row.get("Seller ID", "")),
+                ("Seller Store", info.get("store_name") or info.get("name") or row.get("Seller Name", "")),
+            )
+        )
+    if include_ratings:
+        mapping.extend(
+            (
+                ("Seller Level", info.get("level")),
+                ("Seller Item Score", info.get("item_score")),
+                ("Seller Delivery Score", info.get("delivery_score")),
+                ("Seller Service Score", info.get("service_score")),
+            )
+        )
     return [
         (label, _cell_text(val))
         for label, val in mapping
@@ -2285,17 +2302,39 @@ def _fill_specifications(
     By: Any,
     WebDriverWait: Any,
     TimeoutException: Any,
+    field_mapping: dict[str, Any] | None = None,
 ) -> None:
     specifications = _json_cell(row["Specifications"], {}, "specifications")
     if not isinstance(specifications, dict):
         raise SyncError("SkyBuy specifications must be a JSON object.")
+    exclude_internal = (
+        bool(field_mapping.get("exclude_internal_specs", True))
+        if field_mapping is not None
+        else True
+    )
+    include_seller = (
+        bool(field_mapping.get("include_seller_in_specs", False))
+        if field_mapping is not None
+        else False
+    )
+    include_ratings = (
+        bool(field_mapping.get("include_seller_ratings_in_specs", False))
+        if field_mapping is not None
+        else False
+    )
     pairs = [
         (_cell_text(key), _cell_text(value))
         for key, value in specifications.items()
-        if _cell_text(key) and _cell_text(value)
+        if _cell_text(key)
+        and _cell_text(value)
+        and (not exclude_internal or not _field_mapping_mod.is_internal_spec_key(key))
     ]
     existing_keys = {key.casefold() for key, _ in pairs}
-    for label, value in _seller_spec_pairs(row):
+    for label, value in _seller_spec_pairs(
+        row,
+        include_identity=include_seller,
+        include_ratings=include_ratings,
+    ):
         if label.casefold() not in existing_keys:
             pairs.append((label, value))
             existing_keys.add(label.casefold())
@@ -2327,6 +2366,84 @@ def _fill_specifications(
             _set_control_value(values[index], value)
 
 
+def _variant_livewire_payload(variants: list[dict[str, str]]) -> dict[str, dict[str, Any]]:
+    payload: dict[str, dict[str, Any]] = {}
+    for index, variant in enumerate(variants, start=1):
+        stock_raw = str(variant.get("stock_qty") or "").strip()
+        try:
+            stock_val: int = int(float(stock_raw)) if stock_raw else 0
+        except ValueError:
+            stock_val = 0
+        weight_raw = str(variant.get("approx_weight_kg") or "").strip()
+        try:
+            weight_val: float | None = float(weight_raw) if weight_raw else None
+        except ValueError:
+            weight_val = None
+        payload[f"v-{index}"] = {
+            "name": str(variant.get("name") or "").strip(),
+            "sku": str(variant.get("sku") or "").strip(),
+            "stock_qty": stock_val,
+            "approx_weight_kg": weight_val,
+        }
+    return payload
+
+
+def _sync_variants_via_livewire(
+    driver: Any,
+    variants: list[dict[str, str]],
+    WebDriverWait: Any,
+    TimeoutException: Any,
+) -> bool:
+    """Bulk-write variant rows into Filament/Livewire state in one round-trip.
+
+    Avoids N sequential 'Add to variants' clicks (which crash Chrome on 300+
+    variant products) and guarantees Livewire receives non-empty name/sku values.
+    Returns True if handled via Livewire, False if caller should fall back to DOM.
+    """
+    execute = getattr(driver, "execute_script", None)
+    if not callable(execute):
+        return False
+    payload = _variant_livewire_payload(variants)
+    try:
+        started = execute(
+            "const rows = arguments[0];"
+            "const comps = window.Livewire && typeof window.Livewire.all === 'function'"
+            "  ? window.Livewire.all() : [];"
+            "const comp = comps.find(c => c && c.$wire && c.$wire.data && 'variants' in c.$wire.data);"
+            "if (!comp) return false;"
+            "window.__scrapyVariantsDone = false;"
+            "window.__scrapyVariantsErr = null;"
+            "comp.$wire.set('data.variants', rows, false);"
+            "Promise.resolve(comp.$wire.$refresh())"
+            "  .then(() => { window.__scrapyVariantsDone = true; })"
+            "  .catch(e => { window.__scrapyVariantsErr = String(e); window.__scrapyVariantsDone = true; });"
+            "return true;",
+            payload,
+        )
+        if started is not True:
+            return False
+        wait_seconds = max(20, min(60, 12 + len(variants) // 10))
+        WebDriverWait(driver, wait_seconds).until(
+            lambda d: d.execute_script("return window.__scrapyVariantsDone === true;")
+        )
+        result = execute(
+            "const comps = window.Livewire.all();"
+            "const comp = comps.find(c => c && c.$wire && c.$wire.data && 'variants' in c.$wire.data);"
+            "const data = (comp && comp.$wire && comp.$wire.data && comp.$wire.data.variants) || {};"
+            "const vals = Object.values(data);"
+            "const valid = vals.filter(v => v && String(v.name || '').trim() && String(v.sku || '').trim()).length;"
+            "return {err: window.__scrapyVariantsErr, total: vals.length, valid: valid};"
+        )
+    except (TimeoutException, Exception):
+        return False
+    if not isinstance(result, dict):
+        return False
+    if result.get("err"):
+        return False
+    expected = len(variants)
+    return int(result.get("total", -1)) == expected and int(result.get("valid", -1)) == expected
+
+
 def _fill_variants(
     driver: Any,
     row: dict[str, str],
@@ -2342,6 +2459,14 @@ def _fill_variants(
         WebDriverWait,
         TimeoutException,
     )
+    if _sync_variants_via_livewire(driver, variants, WebDriverWait, TimeoutException):
+        skipped_prices = sum(1 for v in variants if v.get("price_bdt"))
+        if skipped_prices:
+            print(
+                "Warning: CN2BD has no supported variant price field; skipped "
+                f"variant prices for {skipped_prices} variant(s) on {row['SKU']}."
+            )
+        return
     container_id = "form.variants"
     row_selector = "input[id^='form.variants.'][id$='.name']"
     container = _resize_repeater(
@@ -2356,6 +2481,7 @@ def _fill_variants(
     )
     name_fields = container.find_elements(By.CSS_SELECTOR, row_selector)
     missing_price_fields = 0
+    execute = getattr(driver, "execute_script", None)
     for index, variant in enumerate(variants):
         prefix = name_fields[index].get_attribute("id").rsplit(".", 1)[0]
         for suffix, value in variant.items():
@@ -2389,6 +2515,23 @@ def _fill_variants(
                     missing_price_fields += 1
                 continue
             _set_control_value(fields[0], value)
+            if callable(execute):
+                execute(
+                    "const input = arguments[0];"
+                    "const value = arguments[1];"
+                    "if (input && input.value !== value) {"
+                    "  const setter = Object.getOwnPropertyDescriptor("
+                    "    HTMLInputElement.prototype, 'value').set;"
+                    "  setter.call(input, value);"
+                    "}"
+                    "if (input) {"
+                    "  input.dispatchEvent(new Event('input', {bubbles: true}));"
+                    "  input.dispatchEvent(new Event('change', {bubbles: true}));"
+                    "  input.dispatchEvent(new Event('blur', {bubbles: true}));"
+                    "}",
+                    fields[0],
+                    value,
+                )
     if missing_price_fields:
         print(
             "Warning: CN2BD has no supported variant price field; skipped "
@@ -2746,12 +2889,117 @@ def _wait_for_image_upload(
         raise SyncError("Upload cancelled while waiting for image upload.")
 
 
+def _derive_shop_code(shop_name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "", str(shop_name or "")).upper()
+    return (cleaned[:6] or "SHOP")
+
+
+def _ensure_shop(
+    driver: Any,
+    shop_name: str,
+    shop_code: str,
+    owner_url: str,
+    seen_shops: set[str],
+    parts: tuple[Any, ...],
+    *,
+    auto_create: bool = True,
+) -> str:
+    """Check CN2BD /shops for an existing shop (by name or code); create if missing."""
+    name = str(shop_name or "").strip()
+    if not name:
+        return ""
+    code = str(shop_code or "").strip().upper() or _derive_shop_code(name)
+    cache_key = name.casefold()
+    if cache_key in seen_shops:
+        return name
+
+    _, By, Select, StaleElementReferenceException, TimeoutException, _, WebDriverWait = parts
+    shops_url = f"{owner_url}/shops"
+    found = False
+    for term in (name, code):
+        if not term:
+            continue
+        try:
+            if _search_index(
+                driver,
+                shops_url,
+                term,
+                By,
+                StaleElementReferenceException,
+                WebDriverWait,
+                TimeoutException,
+            ):
+                found = True
+                break
+        except SyncError as error:
+            low = _text(str(error))
+            if "session expired" in low:
+                raise
+            if "multiple exact records" in low:
+                found = True
+                break
+            print(f"Info: Shop check for {term!r} was inconclusive: {error}")
+
+    if found:
+        print(f"Using existing CN2BD shop: {name} ({code}).")
+        seen_shops.add(cache_key)
+        return name
+
+    if not auto_create:
+        print(f"Warning: CN2BD shop {name!r} not found and auto-create is disabled.")
+        return name
+
+    print(f"Creating CN2BD shop: {name} ({code})")
+    driver.get(f"{shops_url}/create")
+    _set_field_id(
+        driver,
+        "form.name",
+        name,
+        By,
+        Select,
+        required=True,
+        WebDriverWait=WebDriverWait,
+        TimeoutException=TimeoutException,
+    )
+    _set_field_id(
+        driver,
+        "form.code",
+        code,
+        By,
+        Select,
+        required=True,
+        WebDriverWait=WebDriverWait,
+        TimeoutException=TimeoutException,
+    )
+    try:
+        _set_field_id(
+            driver,
+            "form.status",
+            "active",
+            By,
+            Select,
+            required=False,
+            WebDriverWait=WebDriverWait,
+            TimeoutException=TimeoutException,
+        )
+    except SyncError:
+        pass
+    _submit_form(
+        driver, By, WebDriverWait, TimeoutException, StaleElementReferenceException
+    )
+    print(f"Created CN2BD shop: {name} ({code}).")
+    seen_shops.add(cache_key)
+    return name
+
+
 def _create_product(
     driver: Any,
     row: dict[str, str],
     category: str,
     timeout: float,
     parts: tuple[Any, ...],
+    field_mapping: dict[str, Any] | None = None,
+    shop_name: str | None = None,
 ) -> None:
     (
         _,
@@ -2765,6 +3013,24 @@ def _create_product(
     step = "opening the product form"
     try:
         values = product_form_values(row)
+        if field_mapping is not None:
+            for field_id in list(values.keys()):
+                if not _field_mapping_mod.is_field_enabled(field_mapping, field_id):
+                    values[field_id] = ""
+                    continue
+                override_src = _field_mapping_mod.field_source_override(
+                    field_mapping, field_id
+                )
+                if override_src and override_src in row:
+                    raw_val = str(row.get(override_src) or "").strip()
+                    if field_id in {"form.base_price_bdt", "form.compare_at_price_bdt"}:
+                        values[field_id] = money_value(raw_val)
+                    elif field_id in {"form.stock_qty", "form.moq"}:
+                        values[field_id] = _numeric_value(raw_val)
+                    elif field_id in {"form.approx_weight_kg", "form.packing_weight_kg"}:
+                        values[field_id] = _weight_kg(raw_val)
+                    else:
+                        values[field_id] = raw_val
         if not values["form.description"].strip():
             print(
                 f"Warning: SkyBuy provided no description content for SKU "
@@ -2785,6 +3051,10 @@ def _create_product(
             deferred_description = values.get("form.description", "")
             for field_id, value in values.items():
                 if field_id == "form.description":
+                    continue
+                if field_mapping is not None and not _field_mapping_mod.is_field_enabled(
+                    field_mapping, field_id
+                ):
                     continue
                 step = f"filling field {field_id!r}"
                 _set_field_id(
@@ -2811,40 +3081,53 @@ def _create_product(
                 WebDriverWait,
                 TimeoutException,
             )
-            step = "selecting the shop"
-            _select_shop_option(
-                driver,
-                "skybuy",
-                By,
-                parts[2],
-                WebDriverWait,
-                TimeoutException,
-            )
-            step = "filling specifications"
-            _fill_specifications(
-                driver, row, By, WebDriverWait, TimeoutException
-            )
-            step = "filling wholesale bundle prices"
-            _fill_bundle_prices(
-                driver, row, By, parts[2], WebDriverWait, TimeoutException
-            )
-            step = "filling variants"
-            _fill_variants(
-                driver, row, By, WebDriverWait, TimeoutException
-            )
-            step = "uploading images"
-            _upload_product_images(
-                driver,
-                row,
-                timeout,
-                By,
-                Path(directory),
-                WebDriverException,
-                StaleElementReferenceException,
-                WebDriverWait,
-                TimeoutException,
-            )
-            if deferred_description:
+            if _field_mapping_mod.is_field_enabled(field_mapping, "form.shop_id"):
+                target_shop = shop_name or (
+                    str(field_mapping.get("shop_name", "") or "").strip()
+                    if field_mapping is not None
+                    else "China"
+                )
+                step = "selecting the shop"
+                _select_shop_option(
+                    driver,
+                    target_shop,
+                    By,
+                    parts[2],
+                    WebDriverWait,
+                    TimeoutException,
+                )
+            if _field_mapping_mod.is_field_enabled(field_mapping, "form.specifications"):
+                step = "filling specifications"
+                _fill_specifications(
+                    driver, row, By, WebDriverWait, TimeoutException,
+                    field_mapping=field_mapping,
+                )
+            if _field_mapping_mod.is_field_enabled(field_mapping, "form.prices"):
+                step = "filling wholesale bundle prices"
+                _fill_bundle_prices(
+                    driver, row, By, parts[2], WebDriverWait, TimeoutException
+                )
+            if _field_mapping_mod.is_field_enabled(field_mapping, "form.variants"):
+                step = "filling variants"
+                _fill_variants(
+                    driver, row, By, WebDriverWait, TimeoutException
+                )
+            if _field_mapping_mod.is_field_enabled(field_mapping, "form.images"):
+                step = "uploading images"
+                _upload_product_images(
+                    driver,
+                    row,
+                    timeout,
+                    By,
+                    Path(directory),
+                    WebDriverException,
+                    StaleElementReferenceException,
+                    WebDriverWait,
+                    TimeoutException,
+                )
+            if deferred_description and _field_mapping_mod.is_field_enabled(
+                field_mapping, "form.description"
+            ):
                 step = "filling field 'form.description'"
                 _set_description_field(
                     driver,
@@ -2966,6 +3249,7 @@ def run_sync(
     username: str | None = None,
     password: str | None = None,
     owner_url: str | None = None,
+    field_mapping: dict[str, Any] | None = None,
 ) -> None:
     if max_products is not None and max_products < 1:
         raise SyncError("The maximum product count must be positive.")
@@ -3028,6 +3312,12 @@ def run_sync(
             ) from error
 
         seen_categories: set[tuple[str, str | None]] = set()
+        seen_shops: set[str] = set()
+        active_mapping = (
+            _field_mapping_mod.validate_mapping(field_mapping)
+            if field_mapping is not None
+            else _field_mapping_mod.load_mapping()
+        )
         created_categories = 0
         created_products = 0
         skipped_products = 0
@@ -3073,6 +3363,17 @@ def run_sync(
                         print(f"Skipping existing product SKU: {sku}")
                     print(f"Product outcome: {sku} | skipped | {reason}")
                     continue
+                resolved_shop = ""
+                if _field_mapping_mod.is_field_enabled(active_mapping, "form.shop_id"):
+                    resolved_shop = _ensure_shop(
+                        driver,
+                        str(active_mapping.get("shop_name", "") or "China"),
+                        str(active_mapping.get("shop_code", "") or "SKY"),
+                        active_owner_url,
+                        seen_shops,
+                        parts,
+                        auto_create=bool(active_mapping.get("auto_create_shop", True)),
+                    )
                 path = category_path(row["Category"], keyword)
                 category, created_for_product = _ensure_category_path(
                     driver,
@@ -3083,7 +3384,18 @@ def run_sync(
                 )
                 created_categories += created_for_product
                 print(f"Creating product: {sku} - {row['Product Name']}")
-                _create_product(driver, row, category, timeout, parts)
+                if active_mapping is not None and field_mapping is not None:
+                    _create_product(
+                        driver,
+                        row,
+                        category,
+                        timeout,
+                        parts,
+                        field_mapping=active_mapping,
+                        shop_name=resolved_shop,
+                    )
+                else:
+                    _create_product(driver, row, category, timeout, parts)
                 created_products += 1
                 print(f"Created product: {sku}")
                 print(f"Product outcome: {sku} | created")
@@ -3269,6 +3581,11 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help=argparse.SUPPRESS,
     )
+    parser.add_argument(
+        "--field-mapping",
+        type=Path,
+        help="Optional JSON file overriding SkyBuy -> CN2BD field mapping & shop defaults.",
+    )
     args = parser.parse_args()
     if args.workers > 8:
         parser.error("--workers must be between 1 and 8")
@@ -3317,6 +3634,11 @@ def main() -> int:
                 if username and password:
                     sync_options["username"] = username
                     sync_options["password"] = password
+                mapping_path = getattr(args, "field_mapping", None)
+                if mapping_path is not None and Path(mapping_path).exists():
+                    sync_options["field_mapping"] = _field_mapping_mod.load_mapping(
+                        Path(mapping_path)
+                    )
                 run_sync(rows, args.keyword, args.timeout, **sync_options)
     except (scraper.ScrapeError, SyncError, OSError, ValueError, EOFError) as error:
         print(f"Error: {error}", file=sys.stderr)

@@ -1,9 +1,18 @@
 # Release Notes & Patch History — Scrapy - the scrapper
 
 - **Product:** Scrapy - the scrapper
-- **Latest Version:** `1.0.3`
+- **Latest Version:** `1.0.4`
 - **Release Date:** `30 December 2026`
 - **Copyright:** `© 2026 Fintech Point`
+
+---
+
+## v1.0.4 — 30 December 2026 (Patch)
+- **CN2BD shop check, auto-create & select (`_ensure_shop`):** checks `/owner/shops` by name then code (defaults: `China` / `SKY`), auto-creates missing shops via `/owner/shops/create`, and selects on upload.
+- **Clean Specifications hygiene:** filters internal/system IDs out of Specifications by default; seller identity/ratings are opt-in (OFF by default).
+- **New `Field mapping` tab (`SkyBuy → CN2BD`):** configure shop defaults, spec hygiene toggles, and per-field Enable/Skip + source overrides (WCAG 2.2 AAA `TCombobox` styling).
+- **Livewire bulk variant sync:** single `$wire.$refresh()` write for `data.variants` (live-verified 340 variants in `3.64s`), fixing empty `name`/`sku` validation failures and 340-click Chrome crashes.
+- **Rebuilt package:** `scrapy-the-scrapper_1.0.4_all.deb` (supersedes `1.0.3`).
 
 ---
 

@@ -377,6 +377,7 @@ class SyncTests(unittest.TestCase):
         with (
             patch("sync_cn2bd._selenium_components", return_value=parts),
             patch("sync_cn2bd._search_index", side_effect=fake_search),
+            patch("sync_cn2bd._ensure_shop", return_value="China"),
             patch("sync_cn2bd._create_category", side_effect=fake_create_category),
             patch("sync_cn2bd._create_product", side_effect=fake_create_product),
             redirect_stdout(StringIO()),
@@ -473,6 +474,7 @@ class SyncTests(unittest.TestCase):
         with (
             patch("sync_cn2bd._selenium_components", return_value=parts),
             patch("sync_cn2bd._search_index", side_effect=fake_search),
+            patch("sync_cn2bd._ensure_shop", return_value="China"),
             patch("sync_cn2bd._create_category", side_effect=fake_create_category),
             patch("sync_cn2bd._create_product", side_effect=fake_create_product),
             redirect_stdout(StringIO()),
@@ -563,6 +565,7 @@ class SyncTests(unittest.TestCase):
         with (
             patch("sync_cn2bd._selenium_components", return_value=parts),
             patch("sync_cn2bd._search_index", side_effect=fake_search),
+            patch("sync_cn2bd._ensure_shop", return_value="China"),
             patch("sync_cn2bd._create_category"),
             patch("sync_cn2bd._create_product", side_effect=fake_create_product),
             redirect_stdout(output),
@@ -641,6 +644,7 @@ class SyncTests(unittest.TestCase):
         with (
             patch("sync_cn2bd._selenium_components", return_value=parts),
             patch("sync_cn2bd._search_index", side_effect=fake_search),
+            patch("sync_cn2bd._ensure_shop", return_value="China"),
             patch("sync_cn2bd._ensure_category_path", side_effect=fake_ensure_cat),
             patch("sync_cn2bd._create_product", side_effect=fake_create_product),
             redirect_stdout(output),
@@ -1354,6 +1358,7 @@ class SyncTests(unittest.TestCase):
         with (
             patch("sync_cn2bd._selenium_components", return_value=parts),
             patch("sync_cn2bd._search_index", return_value=False),
+            patch("sync_cn2bd._ensure_shop", return_value="China"),
             patch("sync_cn2bd._create_category"),
             patch("sync_cn2bd._create_product", side_effect=fake_create_product),
             patch("sync_cn2bd.append_error_log") as append_error_log,
@@ -3027,7 +3032,13 @@ class SyncTests(unittest.TestCase):
                 ]
             ),
         }
-        pairs = dict(sync_cn2bd._seller_spec_pairs(row))
+        # Seller specs are opt-in (empty by default for clean CN2BD specifications).
+        self.assertEqual(sync_cn2bd._seller_spec_pairs(row), [])
+        pairs = dict(
+            sync_cn2bd._seller_spec_pairs(
+                row, include_identity=True, include_ratings=True
+            )
+        )
         self.assertEqual(pairs["Seller ID"], "V-99")
         self.assertEqual(pairs["Seller Store"], "Shoe Factory")
         self.assertEqual(pairs["Seller Level"], "4.9")
@@ -3109,6 +3120,287 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(filled["form.prices.r2.unit_price_bdt"], "291.00")
         self.assertNotIn("form.prices.r2.max_qty", filled)
         self.assertEqual(selected_cls, ["retail", "wholesale"])
+
+    def test_ensure_shop_reuses_existing_creates_missing_and_respects_auto_create(self) -> None:
+        parts = (object(), By, object(), RuntimeError, TimeoutError, RuntimeError, object())
+        driver = type(
+            "FakeDriver",
+            (),
+            {"get": lambda self, url: setattr(self, "current_url", url)},
+        )()
+
+        # 1. Existing shop found by code ("SKY") after name lookup returns False.
+        seen: set[str] = set()
+        searches: list[str] = []
+
+        def fake_search_found_by_code(_driver, _url, term, *_args):
+            searches.append(term)
+            return term == "SKY"
+
+        with (
+            patch("sync_cn2bd._search_index", side_effect=fake_search_found_by_code),
+            patch("sync_cn2bd._submit_form") as submit_form,
+            redirect_stdout(StringIO()),
+        ):
+            name = sync_cn2bd._ensure_shop(
+                driver, "China", "SKY", "https://cn2bd.com/owner", seen, parts
+            )
+        self.assertEqual(name, "China")
+        self.assertEqual(searches, ["China", "SKY"])
+        self.assertIn("china", seen)
+        submit_form.assert_not_called()
+
+        # 2. Missing shop auto-created on /owner/shops/create.
+        seen2: set[str] = set()
+        filled_fields: dict[str, str] = {}
+
+        def fake_set_field_id(_driver, fid, val, *_args, **_kwargs):
+            filled_fields[fid] = val
+
+        with (
+            patch("sync_cn2bd._search_index", return_value=False),
+            patch("sync_cn2bd._set_field_id", side_effect=fake_set_field_id),
+            patch("sync_cn2bd._submit_form") as submit_form,
+            redirect_stdout(StringIO()),
+        ):
+            sync_cn2bd._ensure_shop(
+                driver, "New Shop", "NSH", "https://cn2bd.com/owner", seen2, parts
+            )
+        self.assertEqual(driver.current_url, "https://cn2bd.com/owner/shops/create")
+        self.assertEqual(filled_fields["form.name"], "New Shop")
+        self.assertEqual(filled_fields["form.code"], "NSH")
+        self.assertEqual(filled_fields["form.status"], "active")
+        submit_form.assert_called_once()
+
+        # 3. auto_create=False skips creation.
+        with (
+            patch("sync_cn2bd._search_index", return_value=False),
+            patch("sync_cn2bd._submit_form") as submit_form,
+            redirect_stdout(StringIO()),
+        ):
+            sync_cn2bd._ensure_shop(
+                driver,
+                "Missing",
+                "MIS",
+                "https://cn2bd.com/owner",
+                set(),
+                parts,
+                auto_create=False,
+            )
+        submit_form.assert_not_called()
+
+        # 4. session expired fails fast.
+        with (
+            patch(
+                "sync_cn2bd._search_index",
+                side_effect=sync_cn2bd.SyncError("CN2BD session expired"),
+            ),
+            self.assertRaisesRegex(sync_cn2bd.SyncError, "session expired"),
+        ):
+            sync_cn2bd._ensure_shop(
+                driver, "China", "SKY", "https://cn2bd.com/owner", set(), parts
+            )
+
+    def test_fill_specifications_filters_internal_ids_by_default(self) -> None:
+        recorded: list[tuple[str, str]] = []
+        attrs: list[object] = []
+        vals: list[object] = []
+
+        class FakeSection:
+            def find_elements(self, by, selector):
+                if by == By.ID and selector == "form.specifications_json":
+                    return [object()]
+                if selector == "input[aria-label='Attribute']":
+                    return attrs
+                if selector == "input[aria-label='Value']":
+                    return vals
+                return []
+
+        section = FakeSection()
+
+        def fake_resize(_d, _container_id, _row_selector, count, *_a):
+            attrs[:] = [f"attr_{i}" for i in range(count)]
+            vals[:] = [f"val_{i}" for i in range(count)]
+            return section
+
+        def fake_set_control(el, value):
+            recorded.append((str(el), value))
+
+        row = {
+            "Specifications": json.dumps(
+                {
+                    "Material": "Leather",
+                    "Color": "Black",
+                    "Heel Height": "3cm",
+                    "SKU": "PRD-101",
+                    "Shop ID": "SHP-1",
+                    "Vendor ID": "VND-9",
+                    "Seller ID": "SEL-2",
+                    "Product ID": "101",
+                    "Barcode": "1234567890",
+                }
+            ),
+            "Seller ID": "SEL-2",
+            "Seller Name": "Secret Store",
+        }
+        with (
+            patch("sync_cn2bd._repeater_container", return_value=section),
+            patch("sync_cn2bd._resize_repeater", side_effect=fake_resize),
+            patch("sync_cn2bd._set_control_value", side_effect=fake_set_control),
+        ):
+            sync_cn2bd._fill_specifications(object(), row, By, object, TimeoutError)
+
+        keys = [v for el, v in recorded if el.startswith("attr_")]
+        values = [v for el, v in recorded if el.startswith("val_")]
+        self.assertEqual(keys, ["Material", "Color", "Heel Height"])
+        self.assertEqual(values, ["Leather", "Black", "3cm"])
+
+        # Opt-in seller identity & ratings work when explicitly enabled.
+        recorded.clear()
+        with (
+            patch("sync_cn2bd._repeater_container", return_value=section),
+            patch("sync_cn2bd._resize_repeater", side_effect=fake_resize),
+            patch("sync_cn2bd._set_control_value", side_effect=fake_set_control),
+        ):
+            sync_cn2bd._fill_specifications(
+                object(),
+                row,
+                By,
+                object,
+                TimeoutError,
+                field_mapping={
+                    "exclude_internal_specs": True,
+                    "include_seller_in_specs": True,
+                    "include_seller_ratings_in_specs": False,
+                },
+            )
+        opt_in_keys = [v for el, v in recorded if el.startswith("attr_")]
+        self.assertIn("Seller ID", opt_in_keys)
+        self.assertIn("Seller Store", opt_in_keys)
+        self.assertNotIn("SKU", opt_in_keys)
+        self.assertNotIn("Shop ID", opt_in_keys)
+
+    def test_create_product_honors_field_mapping_toggles_and_source_override(self) -> None:
+        set_fields: dict[str, str] = {}
+        mapping = {
+            "shop_name": "China",
+            "exclude_internal_specs": True,
+            "include_seller_in_specs": False,
+            "include_seller_ratings_in_specs": False,
+            "fields": {
+                "form.barcode": {"enabled": False, "source": "Barcode"},
+                "form.badge_text": {"enabled": True, "source": "Brand"},
+                "form.specifications": {"enabled": False, "source": "Specifications"},
+                "form.prices": {"enabled": False, "source": "Bundle Prices"},
+                "form.variants": {"enabled": False, "source": "Variants"},
+                "form.images": {"enabled": False, "source": "Images"},
+                "form.description": {"enabled": False, "source": "Description HTML"},
+            },
+        }
+        row = {
+            "SKU": "PRD-77",
+            "Product Name": "Mapped Shoe",
+            "Short Description": "Short",
+            "Price": "1200",
+            "Original Price": "1500",
+            "Barcode": "999",
+            "GTIN": "",
+            "Brand": "Apex",
+            "Category": "Shoes",
+            "Slug": "mapped-shoe",
+            "Stock Quantity": "10",
+            "MOQ": "1",
+            "Weight": "0.5 kg",
+            "SEO Title": "Mapped Shoe SEO",
+            "SEO Description": "SEO Desc",
+            "Seller Badges": "[]",
+            "Source Data": "{}",
+            "Images": "[]",
+            "Specifications": "{}",
+            "Variants": "[]",
+            "Description": "Desc",
+            "Description HTML": "<p>Desc</p>",
+        }
+        driver = type("FakeDriver", (), {"get": lambda self, _url: None})()
+        parts = (object(), By, object(), RuntimeError, TimeoutError, RuntimeError, object())
+        with (
+            patch(
+                "sync_cn2bd._set_field_id",
+                side_effect=lambda _d, fid, val, *_a, **_kw: set_fields.__setitem__(fid, val),
+            ),
+            patch("sync_cn2bd._select_id_option"),
+            patch("sync_cn2bd._select_shop_option") as sel_shop,
+            patch("sync_cn2bd._fill_specifications") as fill_specs,
+            patch("sync_cn2bd._fill_bundle_prices") as fill_prices,
+            patch("sync_cn2bd._fill_variants") as fill_vars,
+            patch("sync_cn2bd._upload_product_images") as upload_imgs,
+            patch("sync_cn2bd._set_description_field") as set_desc,
+            patch("sync_cn2bd._submit_form"),
+            redirect_stdout(StringIO()),
+        ):
+            sync_cn2bd._create_product(
+                driver,
+                row,
+                "Shoes",
+                10,
+                parts,
+                field_mapping=mapping,
+                shop_name="Custom Shop",
+            )
+
+        self.assertNotIn("form.barcode", set_fields)
+        self.assertEqual(set_fields["form.badge_text"], "Apex")
+        sel_shop.assert_called_once()
+        self.assertEqual(sel_shop.call_args.args[1], "Custom Shop")
+        fill_specs.assert_not_called()
+        fill_prices.assert_not_called()
+        fill_vars.assert_not_called()
+        upload_imgs.assert_not_called()
+        set_desc.assert_not_called()
+
+    def test_fill_variants_uses_livewire_bulk_sync_without_clicking_add_340_times(self) -> None:
+        captured: dict[str, object] = {}
+
+        class FakeDriver:
+            def execute_script(self, script, *args):
+                if "comp.$wire.set('data.variants'" in script:
+                    captured["payload"] = args[0]
+                    return True
+                if "__scrapyVariantsDone === true" in script:
+                    return True
+                if "valid: valid" in script:
+                    payload = captured["payload"]
+                    return {"err": None, "total": len(payload), "valid": len(payload)}
+                return None
+
+        class FakeWait:
+            def __init__(self, _driver, timeout):
+                captured["timeout"] = timeout
+
+            def until(self, cond):
+                return cond(FakeDriver())
+
+        variants = [
+            {"Color": f"C{i % 20}", "Size": str(30 + i % 17), "SKU": f"V-{i}", "Stock": "5", "Price": "250"}
+            for i in range(340)
+        ]
+        row = {"SKU": "PRD-679426970543", "Variants": json.dumps(variants)}
+        out = StringIO()
+        with (
+            patch("sync_cn2bd._expand_section"),
+            patch("sync_cn2bd._resize_repeater") as resize_mock,
+            redirect_stdout(out),
+        ):
+            sync_cn2bd._fill_variants(FakeDriver(), row, By, FakeWait, TimeoutError)
+
+        # Single bulk Livewire write instead of 340 sequential repeater clicks!
+        resize_mock.assert_not_called()
+        payload = captured["payload"]
+        self.assertEqual(len(payload), 340)
+        self.assertEqual(payload["v-1"]["sku"], "V-0")
+        self.assertEqual(payload["v-1"]["stock_qty"], 5)
+        self.assertIsNone(payload["v-1"]["approx_weight_kg"])
+        self.assertIn("skipped variant prices for 340 variant(s)", out.getvalue())
 
 
 if __name__ == "__main__":

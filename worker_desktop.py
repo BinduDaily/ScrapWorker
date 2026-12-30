@@ -20,6 +20,7 @@ from typing import Any, Callable
 from PIL import Image, ImageTk
 import ttkbootstrap as ttk
 
+import field_mapping
 import sku_matrix
 import worker_ui
 
@@ -215,7 +216,7 @@ def _estimate_product_fraction(message: str) -> float:
 
 
 APP_NAME = "Scrapy - the scrapper"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 APP_PUBLISHER = "Fintech Point"
 APP_COPYRIGHT = "© 2026 Fintech Point"
 APP_RELEASE_DATE = "30 December 2026"
@@ -327,11 +328,13 @@ class WorkerDesktopWindow(ttk.Window):
         self._log_line_count = 0
         self._theme_button: ttk.Button | None = None
         self.sub_progress_bar: ttk.Progressbar | None = None
+        self._init_field_mapping_state()
 
         self._configure_theme()
         self._build_shell()
         self._apply_theme_colors()
         self._display_sku_settings()
+        self._display_field_mapping()
         self._load_env_config(show_message=False)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._poll_job = self.after(POLL_INTERVAL_MS, self._refresh)
@@ -575,10 +578,11 @@ class WorkerDesktopWindow(ttk.Window):
         )
 
         # Inputs: WCAG 1.4.11 >= 3:1 control border + crisp focus ring.
-        for inp_style in ("TEntry", "TSpinbox"):
+        for inp_style in ("TEntry", "TSpinbox", "TCombobox"):
             self.style.configure(
                 inp_style,
                 fieldbackground=p["card_bg"],
+                background=p["card_bg"],
                 foreground=p["row_fg"],
                 bordercolor=in_border,
                 lightcolor=p["card_bg"],
@@ -592,9 +596,20 @@ class WorkerDesktopWindow(ttk.Window):
                 bordercolor=[("focus", focus), ("disabled", hair), ("active", p["row_fg"])],
                 lightcolor=[("focus", focus)],
                 darkcolor=[("focus", focus)],
-                fieldbackground=[("disabled", p["panel_bg"])],
-                foreground=[("disabled", p["muted"])],
+                fieldbackground=[("readonly", p["card_bg"]), ("disabled", p["panel_bg"])],
+                background=[("readonly", p["btn_bg"]), ("active", p["btn_hover"]), ("disabled", p["panel_bg"])],
+                foreground=[("readonly", p["row_fg"]), ("disabled", p["muted"])],
+                selectbackground=[("readonly", p["card_bg"])],
+                selectforeground=[("readonly", p["row_fg"])],
             )
+        try:
+            self.option_add("*TCombobox*Listbox.background", p["card_bg"])
+            self.option_add("*TCombobox*Listbox.foreground", p["row_fg"])
+            self.option_add("*TCombobox*Listbox.selectBackground", p["sel_bg"])
+            self.option_add("*TCombobox*Listbox.selectForeground", p["sel_fg"])
+            self.option_add("*TCombobox*Listbox.highlightThickness", 0)
+        except tk.TclError:
+            pass
         self.style.configure(
             "Invalid.TSpinbox",
             fieldbackground=p["failed_bg"],
@@ -800,6 +815,7 @@ class WorkerDesktopWindow(ttk.Window):
             + list(self._matrix_tables.values())
             + ([self._outcome_table] if self._outcome_table is not None else [])
             + ([self._history_table] if self._history_table is not None else [])
+            + ([self._mapping_table] if getattr(self, "_mapping_table", None) is not None else [])
         )
         for tree in all_trees:
             try:
@@ -1107,6 +1123,7 @@ class WorkerDesktopWindow(ttk.Window):
         self.nav_buttons: dict[str, ttk.Button] = {}
         for page, title, icon in (
             ("workflow", "Workflow", "⇄"),
+            ("mapping", "Field mapping", "⊞"),
             ("settings", "Settings", "⚙"),
             ("activity", "Activity & errors", "≡"),
         ):
@@ -1133,16 +1150,19 @@ class WorkerDesktopWindow(ttk.Window):
         self.content.grid_columnconfigure(0, weight=1)
 
         workflow = ttk.Frame(self.content)
+        mapping = ttk.Frame(self.content)
         settings = ttk.Frame(self.content)
         activity = ttk.Frame(self.content)
-        for frame in (workflow, settings, activity):
+        for frame in (workflow, mapping, settings, activity):
             frame.grid(row=0, column=0, sticky="nsew")
         self._page_frames = {
             "workflow": workflow,
+            "mapping": mapping,
             "settings": settings,
             "activity": activity,
         }
         self._build_workflow_page(workflow)
+        self._build_mapping_page(mapping)
         self._build_settings_page(settings)
         self._build_activity_page(activity)
         self._show_page("workflow")
@@ -2331,6 +2351,7 @@ class WorkerDesktopWindow(ttk.Window):
                 username=username or None,
                 password=password or None,
                 sku_settings=self._collect_sku_settings(),
+                field_mapping=self._collect_field_mapping(),
             )
         except (ValueError, OSError) as error:
             self._show_message(str(error))
@@ -2962,6 +2983,285 @@ class WorkerDesktopWindow(ttk.Window):
         self.stop_button.configure(state="normal" if state == "running" else "disabled")
         has_tables = any(self._items[key] for key in self._items)
         self.reset_button.configure(state="normal" if not busy and has_tables else "disabled")
+
+    def _init_field_mapping_state(self) -> None:
+        self._field_mapping = field_mapping.load_mapping()
+        self.map_shop_name = tk.StringVar(value=self._field_mapping.get("shop_name", "China"))
+        self.map_shop_code = tk.StringVar(value=self._field_mapping.get("shop_code", "SKY"))
+        self.map_auto_create_shop = tk.BooleanVar(
+            value=bool(self._field_mapping.get("auto_create_shop", True))
+        )
+        self.map_exclude_internal_specs = tk.BooleanVar(
+            value=bool(self._field_mapping.get("exclude_internal_specs", True))
+        )
+        self.map_include_seller_specs = tk.BooleanVar(
+            value=bool(self._field_mapping.get("include_seller_in_specs", False))
+        )
+        self.map_include_seller_ratings = tk.BooleanVar(
+            value=bool(self._field_mapping.get("include_seller_ratings_in_specs", False))
+        )
+        self._mapping_selected_key = tk.StringVar(value="")
+        self._mapping_selected_label = tk.StringVar(value="Select a row above to edit")
+        self._mapping_row_enabled = tk.BooleanVar(value=True)
+        self._mapping_row_source = tk.StringVar(value="(auto)")
+        self._mapping_status = tk.StringVar(value="")
+        self._mapping_table: ttk.Treeview | None = None
+
+    def _build_mapping_page(self, parent: ttk.Frame) -> None:
+        parent.grid_columnconfigure(0, weight=1)
+        parent.grid_rowconfigure(1, weight=1)
+
+        top = ttk.Labelframe(
+            parent,
+            text="  1  ·  Target CN2BD shop & specification hygiene  ",
+            padding=(14, 10),
+            style="Card.TLabelframe",
+        )
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        top.grid_columnconfigure(0, weight=1)
+        top.grid_columnconfigure(1, weight=1)
+
+        shop_col = ttk.Frame(top, style="CardInner.TFrame")
+        shop_col.grid(row=0, column=0, sticky="nw", padx=(0, 14))
+        row_inputs = ttk.Frame(shop_col, style="CardInner.TFrame")
+        row_inputs.pack(anchor="w", fill="x")
+        name_box = ttk.Frame(row_inputs, style="CardInner.TFrame")
+        name_box.pack(side="left", padx=(0, 10))
+        ttk.Label(name_box, text="CN2BD Shop name", style="CardBold.TLabel").pack(anchor="w")
+        ttk.Entry(name_box, textvariable=self.map_shop_name, width=18).pack(anchor="w", pady=(2, 0))
+        code_box = ttk.Frame(row_inputs, style="CardInner.TFrame")
+        code_box.pack(side="left")
+        ttk.Label(code_box, text="Shop code", style="CardBold.TLabel").pack(anchor="w")
+        ttk.Entry(code_box, textvariable=self.map_shop_code, width=10).pack(anchor="w", pady=(2, 0))
+        ttk.Checkbutton(
+            shop_col,
+            text="Auto-check & create missing shop on /owner/shops (like Category)",
+            variable=self.map_auto_create_shop,
+            style="Card.TCheckbutton",
+        ).pack(anchor="w", pady=(6, 0))
+
+        spec_col = ttk.Frame(top, style="CardInner.TFrame")
+        spec_col.grid(row=0, column=1, sticky="nw")
+        ttk.Checkbutton(
+            spec_col,
+            text="Exclude internal IDs from Specifications (SKU, Shop ID, Vendor ID, Product ID)",
+            variable=self.map_exclude_internal_specs,
+            style="Card.TCheckbutton",
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            spec_col,
+            text="Include Seller ID / Store token in Specifications",
+            variable=self.map_include_seller_specs,
+            style="Card.TCheckbutton",
+        ).pack(anchor="w", pady=(2, 0))
+        ttk.Checkbutton(
+            spec_col,
+            text="Include Seller ratings / scores in Specifications",
+            variable=self.map_include_seller_ratings,
+            style="Card.TCheckbutton",
+        ).pack(anchor="w", pady=(2, 0))
+
+        card = ttk.Labelframe(
+            parent,
+            text="  2  ·  SkyBuy → CN2BD field mapping (double-click or Enter to toggle)  ",
+            padding=(14, 10),
+            style="Card.TLabelframe",
+        )
+        card.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        card.grid_rowconfigure(0, weight=1)
+        card.grid_columnconfigure(0, weight=1)
+
+        table_wrap = ttk.Frame(card, style="CardInner.TFrame")
+        table_wrap.grid(row=0, column=0, sticky="nsew")
+        table_wrap.grid_rowconfigure(0, weight=1)
+        table_wrap.grid_columnconfigure(0, weight=1)
+
+        cols = ("sl", "enabled", "label", "key", "source")
+        tree = ttk.Treeview(
+            table_wrap, columns=cols, show="headings", style="Compact.Treeview"
+        )
+        for col, label, width, stretch, anchor in (
+            ("sl", "SL", 42, False, "center"),
+            ("enabled", "Upload", 78, False, "center"),
+            ("label", "CN2BD Field", 220, True, "w"),
+            ("key", "CN2BD Key", 190, False, "w"),
+            ("source", "SkyBuy Source Field", 200, False, "w"),
+        ):
+            tree.heading(col, text=label)
+            tree.column(col, width=width, minwidth=42, stretch=stretch, anchor=anchor)
+        vsb = ttk.Scrollbar(table_wrap, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=vsb.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        tree.bind("<<TreeviewSelect>>", self._on_mapping_row_selected)
+        tree.bind("<Double-1>", self._toggle_mapping_row)
+        tree.bind("<Return>", self._toggle_mapping_row)
+        self._bind_smooth_scroll(tree)
+        self._mapping_table = tree
+
+        editor = ttk.Frame(card, style="CardInner.TFrame")
+        editor.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        ttk.Label(
+            editor, textvariable=self._mapping_selected_label, style="CardBold.TLabel"
+        ).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(
+            editor,
+            text="Enabled",
+            variable=self._mapping_row_enabled,
+            style="Card.TCheckbutton",
+        ).pack(side="left", padx=(0, 10))
+        ttk.Label(editor, text="Source:", style="CardMuted.TLabel").pack(side="left", padx=(0, 4))
+        self._mapping_source_combo = ttk.Combobox(
+            editor,
+            textvariable=self._mapping_row_source,
+            values=field_mapping.SKYBUY_SOURCE_FIELDS,
+            state="readonly",
+            width=24,
+        )
+        self._mapping_source_combo.pack(side="left", padx=(0, 8))
+        ttk.Button(
+            editor, text="Apply row", style="Subtle.TButton", command=self._apply_mapping_row
+        ).pack(side="left")
+
+        actions = ttk.Frame(card, style="CardInner.TFrame")
+        actions.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        ttk.Button(
+            actions, text="Save mapping", style="StepSearch.TButton", command=self._save_field_mapping
+        ).pack(side="left")
+        ttk.Button(
+            actions, text="Reload saved", style="Subtle.TButton", command=self._reload_field_mapping
+        ).pack(side="left", padx=(6, 0))
+        ttk.Button(
+            actions, text="Reset defaults", style="Subtle.TButton", command=self._reset_field_mapping
+        ).pack(side="left", padx=(6, 0))
+        ttk.Label(actions, textvariable=self._mapping_status, style="CardMuted.TLabel").pack(
+            side="left", padx=12
+        )
+
+        note = ttk.Labelframe(
+            parent, text="  Mapping storage  ", padding=(14, 6), style="Card.TLabelframe"
+        )
+        note.grid(row=2, column=0, sticky="ew")
+        ttk.Label(
+            note,
+            text=(
+                f"Saved at: {field_mapping.DEFAULT_MAPPING_PATH}  ·  "
+                "Internal IDs are kept in source data for duplicate checks & shop lookup even when excluded from Specifications."
+            ),
+            style="CardMuted.TLabel",
+            wraplength=980,
+        ).pack(anchor="w")
+
+    def _display_field_mapping(self) -> None:
+        self.map_shop_name.set(self._field_mapping.get("shop_name", "China"))
+        self.map_shop_code.set(self._field_mapping.get("shop_code", "SKY"))
+        self.map_auto_create_shop.set(bool(self._field_mapping.get("auto_create_shop", True)))
+        self.map_exclude_internal_specs.set(
+            bool(self._field_mapping.get("exclude_internal_specs", True))
+        )
+        self.map_include_seller_specs.set(
+            bool(self._field_mapping.get("include_seller_in_specs", False))
+        )
+        self.map_include_seller_ratings.set(
+            bool(self._field_mapping.get("include_seller_ratings_in_specs", False))
+        )
+        if self._mapping_table is None:
+            return
+        self._mapping_table.delete(*self._mapping_table.get_children())
+        fields = self._field_mapping.get("fields", {})
+        for idx, (key, spec) in enumerate(fields.items(), start=1):
+            enabled = bool(spec.get("enabled", True))
+            self._mapping_table.insert(
+                "",
+                "end",
+                iid=key,
+                values=(
+                    idx,
+                    "Yes ✓" if enabled else "Skip",
+                    str(spec.get("label", key)),
+                    key,
+                    str(spec.get("source", "(auto)")),
+                ),
+                tags=("even" if idx % 2 == 1 else "odd",) if enabled else ("skipped",),
+            )
+
+    def _on_mapping_row_selected(self, _event: Any = None) -> None:
+        if self._mapping_table is None:
+            return
+        sel = self._mapping_table.selection()
+        if not sel:
+            return
+        key = sel[0]
+        spec = (self._field_mapping.get("fields") or {}).get(key)
+        if not isinstance(spec, dict):
+            return
+        self._mapping_selected_key.set(key)
+        self._mapping_selected_label.set(f"{spec.get('label', key)} ({key})")
+        self._mapping_row_enabled.set(bool(spec.get("enabled", True)))
+        self._mapping_row_source.set(str(spec.get("source", "(auto)")))
+
+    def _toggle_mapping_row(self, _event: Any = None) -> None:
+        if self._mapping_table is None:
+            return
+        sel = self._mapping_table.selection()
+        if not sel:
+            return
+        key = sel[0]
+        spec = (self._field_mapping.get("fields") or {}).get(key)
+        if not isinstance(spec, dict):
+            return
+        spec["enabled"] = not bool(spec.get("enabled", True))
+        self._display_field_mapping()
+        self._mapping_table.selection_set(key)
+        self._on_mapping_row_selected()
+        self._mapping_status.set("Unsaved changes — click Save mapping to persist.")
+
+    def _apply_mapping_row(self) -> None:
+        key = self._mapping_selected_key.get()
+        if not key:
+            return
+        spec = (self._field_mapping.get("fields") or {}).get(key)
+        if not isinstance(spec, dict):
+            return
+        spec["enabled"] = bool(self._mapping_row_enabled.get())
+        spec["source"] = str(self._mapping_row_source.get() or "(auto)")
+        self._display_field_mapping()
+        if self._mapping_table is not None and self._mapping_table.exists(key):
+            self._mapping_table.selection_set(key)
+        self._mapping_status.set(f"Updated {spec.get('label', key)} — click Save mapping to persist.")
+
+    def _collect_field_mapping(self) -> dict[str, Any]:
+        payload = {
+            "shop_name": self.map_shop_name.get().strip(),
+            "shop_code": self.map_shop_code.get().strip().upper(),
+            "auto_create_shop": bool(self.map_auto_create_shop.get()),
+            "exclude_internal_specs": bool(self.map_exclude_internal_specs.get()),
+            "include_seller_in_specs": bool(self.map_include_seller_specs.get()),
+            "include_seller_ratings_in_specs": bool(self.map_include_seller_ratings.get()),
+            "fields": dict(self._field_mapping.get("fields", {})),
+        }
+        return field_mapping.validate_mapping(payload)
+
+    def _save_field_mapping(self) -> None:
+        try:
+            self._field_mapping = field_mapping.save_mapping(self._collect_field_mapping())
+        except (OSError, ValueError) as error:
+            self._mapping_status.set(str(error))
+            self._show_message(f"Could not save field mapping: {error}")
+            return
+        self._display_field_mapping()
+        self._mapping_status.set("Field mapping saved.")
+        self._show_message("Field mapping & shop settings saved.")
+
+    def _reload_field_mapping(self) -> None:
+        self._field_mapping = field_mapping.load_mapping()
+        self._display_field_mapping()
+        self._mapping_status.set("Reloaded saved field mapping.")
+
+    def _reset_field_mapping(self) -> None:
+        self._field_mapping = field_mapping.default_mapping()
+        self._display_field_mapping()
+        self._mapping_status.set("Defaults restored — click Save mapping to persist.")
 
     @staticmethod
     def _safe_limit(variable: tk.IntVar, default: int) -> int:
