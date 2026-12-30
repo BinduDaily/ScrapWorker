@@ -2566,10 +2566,18 @@ def _upload_product_images(
         raise SyncError(
             f"Product {row['SKU']!r} has no image, but CN2BD requires one."
         )
-    paths = [
-        download_image(url, folder, timeout, index)
-        for index, url in enumerate(urls, start=1)
-    ]
+    if len(urls) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(4, len(urls))) as pool:
+            paths = list(
+                pool.map(
+                    lambda pair: download_image(pair[1], folder, timeout, pair[0]),
+                    enumerate(urls, start=1),
+                )
+            )
+    else:
+        paths = [download_image(urls[0], folder, timeout, 1)]
     container_id = "form.product-images::data::section"
     container = _repeater_container(driver, container_id, By)
     row_selector = "input[type='file']"
@@ -2980,6 +2988,17 @@ def run_sync(
     ) = parts
     options = webdriver.ChromeOptions()
     options.add_argument("--start-maximized")
+    for flag in (
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-sync",
+        "--no-first-run",
+        "--mute-audio",
+        "--disable-component-update",
+        "--disable-default-apps",
+        "--disable-features=Translate,MediaRouter",
+    ):
+        options.add_argument(flag)
     driver = None
     active_owner_url = owner_base_url(owner_url) if owner_url else OWNER_URL
     try:

@@ -12,6 +12,7 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, SimpleQueue
 from typing import Any, Callable
@@ -26,7 +27,9 @@ import worker_ui
 DEFAULT_BASE_URL = "https://skybuybd.com"
 DEFAULT_UPLOAD_URL = "https://cn2bd.com/owner"
 MAX_PRODUCTS = 40
-POLL_INTERVAL_MS = 350
+POLL_INTERVAL_MS = 250
+POLL_IDLE_MS = 750
+MAX_THUMBNAIL_CACHE = 160
 THUMBNAIL_SIZE = (52, 52)
 MAX_DESKTOP_LOG_LINES = 5000
 UI_PREFS_PATH = Path.home() / ".config" / "cn2bd-worker" / "ui_prefs.json"
@@ -260,7 +263,7 @@ class WorkerDesktopWindow(ttk.Window):
         self._filters: dict[str, tk.StringVar] = {}
         self._selection_labels: dict[str, ttk.Label] = {}
         self.clear_queue_button: ttk.Button | None = None
-        self._thumbnail_cache: dict[str, ImageTk.PhotoImage] = {}
+        self._thumbnail_cache: OrderedDict[str, ImageTk.PhotoImage] = OrderedDict()
         self._thumbnail_requests: set[str] = set()
         self._thumbnail_failures: set[str] = set()
         self._thumbnail_pool = ThreadPoolExecutor(max_workers=4)
@@ -2561,7 +2564,11 @@ class WorkerDesktopWindow(ttk.Window):
             return
         outcomes = status.get("upload_outcomes", {})
         reasons = status.get("upload_reasons", {})
-        sig = json.dumps([outcomes, reasons, list(self._upload_queue.keys())], sort_keys=True)
+        sig = (
+            tuple(sorted(outcomes.items())),
+            tuple(sorted(reasons.items())),
+            tuple(self._upload_queue.keys()),
+        )
         if sig == self._outcome_signature:
             return
         self._outcome_signature = sig
@@ -2629,6 +2636,9 @@ class WorkerDesktopWindow(ttk.Window):
             self._thumbnail_failed(url)
             return
         self._thumbnail_cache[url] = thumbnail
+        self._thumbnail_cache.move_to_end(url)
+        while len(self._thumbnail_cache) > MAX_THUMBNAIL_CACHE:
+            self._thumbnail_cache.popitem(last=False)
         for key, table in self._tables.items():
             for item in self._items.get(key, []):
                 if str(item.get("image") or "") == url:
@@ -2800,7 +2810,21 @@ class WorkerDesktopWindow(ttk.Window):
                 "queue": list(self._upload_queue.values()),
             }
             for key, items in datasets.items():
-                signature = json.dumps(items, sort_keys=True, ensure_ascii=False, default=str)
+                signature = tuple(
+                    (
+                        str(it.get("code", "")),
+                        str(it.get("title", "")),
+                        str(it.get("price", "")),
+                        str(it.get("moq", "")),
+                        str(it.get("image", "")),
+                        it.get("image_count", 0),
+                        it.get("specification_count", 0),
+                        it.get("variant_count", 0),
+                        str(it.get("upload_status", "")),
+                        str(it.get("upload_reason", "")),
+                    )
+                    for it in items
+                )
                 if signature != self._signatures.get(key):
                     self._signatures[key] = signature
                     self._items[key] = items
@@ -2829,7 +2853,12 @@ class WorkerDesktopWindow(ttk.Window):
         finally:
             if not self._closing:
                 try:
-                    self._poll_job = self.after(POLL_INTERVAL_MS, self._refresh)
+                    delay = (
+                        POLL_INTERVAL_MS
+                        if (self._searching or self._last_state in {"searching", "fetching", "starting", "running", "stopping"})
+                        else POLL_IDLE_MS
+                    )
+                    self._poll_job = self.after(delay, self._refresh)
                 except tk.TclError:
                     pass
 

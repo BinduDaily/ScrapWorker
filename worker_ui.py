@@ -58,20 +58,29 @@ def short_outcome_reason(reason: str, limit: int = 90) -> str:
     return text
 
 
+_HISTORY_CACHE: dict[Path, tuple[int, int, dict[str, dict[str, Any]]]] = {}
+
+
 def load_uploaded_history(path: Path | None = None) -> dict[str, dict[str, Any]]:
     """Load persistently recorded uploaded/skipped products keyed by SkyBuy code."""
-    history_path = Path(path) if path is not None else UPLOADED_HISTORY_PATH
-    if not history_path.exists():
+    history_path = (Path(path) if path is not None else UPLOADED_HISTORY_PATH).resolve()
+    try:
+        st = history_path.stat()
+    except OSError:
+        _HISTORY_CACHE.pop(history_path, None)
         return {}
+    cached = _HISTORY_CACHE.get(history_path)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return {k: dict(v) for k, v in cached[2].items()}
     try:
         data = json.loads(history_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
     if not isinstance(data, dict):
         return {}
-    return {
-        str(k): dict(v) for k, v in data.items() if isinstance(v, dict)
-    }
+    parsed = {str(k): dict(v) for k, v in data.items() if isinstance(v, dict)}
+    _HISTORY_CACHE[history_path] = (st.st_mtime_ns, st.st_size, parsed)
+    return {k: dict(v) for k, v in parsed.items()}
 
 
 def save_uploaded_history(

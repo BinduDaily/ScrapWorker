@@ -2346,10 +2346,9 @@ class SyncTests(unittest.TestCase):
         with (
             patch(
                 "sync_cn2bd.download_image",
-                side_effect=[
-                    Path(f"image{index}.jpg")
-                    for index in range(image_count)
-                ],
+                side_effect=lambda _url, _folder, _timeout, idx: Path(
+                    f"image{idx - 1}.jpg"
+                ),
             ),
             patch("sync_cn2bd._repeater_container", return_value=container),
             patch("sync_cn2bd._resize_repeater", return_value=container),
