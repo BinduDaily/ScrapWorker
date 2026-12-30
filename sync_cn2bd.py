@@ -2379,9 +2379,15 @@ def _variant_livewire_payload(variants: list[dict[str, str]]) -> dict[str, dict[
             weight_val: float | None = float(weight_raw) if weight_raw else None
         except ValueError:
             weight_val = None
+        price_raw = str(variant.get("price_bdt") or "").strip()
+        try:
+            price_val: float | None = float(price_raw) if price_raw else None
+        except ValueError:
+            price_val = None
         payload[f"v-{index}"] = {
             "name": str(variant.get("name") or "").strip(),
             "sku": str(variant.get("sku") or "").strip(),
+            "unit_price_bdt": price_val,
             "stock_qty": stock_val,
             "approx_weight_kg": weight_val,
         }
@@ -2459,12 +2465,15 @@ def _fill_variants(
         WebDriverWait,
         TimeoutException,
     )
+    if variants:
+        print(f"Info: Syncing {len(variants)} variant(s) via Livewire for {row['SKU']}...")
+    t_var = time.monotonic()
     if _sync_variants_via_livewire(driver, variants, WebDriverWait, TimeoutException):
-        skipped_prices = sum(1 for v in variants if v.get("price_bdt"))
-        if skipped_prices:
+        if variants:
+            priced = sum(1 for v in variants if v.get("price_bdt"))
             print(
-                "Warning: CN2BD has no supported variant price field; skipped "
-                f"variant prices for {skipped_prices} variant(s) on {row['SKU']}."
+                f"Info: Synced {len(variants)} variant(s) ({priced} with unit_price_bdt) in "
+                f"{time.monotonic() - t_var:.1f}s for {row['SKU']}."
             )
         return
     container_id = "form.variants"
@@ -3014,9 +3023,47 @@ def _create_product(
     try:
         values = product_form_values(row)
         if field_mapping is not None:
+            special_dests = {
+                "form.images",
+                "form.specifications",
+                "form.variants",
+                "form.prices",
+                "form.shop_id",
+            }
+            conns = field_mapping.get("connections")
+            if isinstance(conns, list) and conns:
+                for conn in conns:
+                    if not isinstance(conn, dict) or not conn.get("enabled", True):
+                        continue
+                    dst = str(conn.get("destination") or "").strip()
+                    src = str(conn.get("source") or "").strip()
+                    if not dst or not src or dst in special_dests:
+                        continue
+                    raw_val = _field_mapping_mod.resolve_source_value(row, src)
+                    transform = str(conn.get("transform") or "auto")
+                    if transform == "auto":
+                        text_val = str(raw_val or "").strip()
+                        if dst in {"form.base_price_bdt", "form.compare_at_price_bdt"}:
+                            values[dst] = money_value(text_val)
+                        elif dst in {"form.stock_qty", "form.moq"}:
+                            values[dst] = _numeric_value(text_val)
+                        elif dst in {"form.approx_weight_kg", "form.packing_weight_kg"}:
+                            values[dst] = _weight_kg(text_val)
+                        elif dst == "form.description" and text_val:
+                            values[dst] = (
+                                scraper.sanitize_description_html(text_val)
+                                if "<" in text_val
+                                else text_val
+                            )
+                        else:
+                            values[dst] = text_val
+                    else:
+                        values[dst] = _field_mapping_mod.apply_transform(raw_val, transform)
             for field_id in list(values.keys()):
                 if not _field_mapping_mod.is_field_enabled(field_mapping, field_id):
                     values[field_id] = ""
+                    continue
+                if isinstance(conns, list) and conns:
                     continue
                 override_src = _field_mapping_mod.field_source_override(
                     field_mapping, field_id
@@ -3098,12 +3145,14 @@ def _create_product(
                 )
             if _field_mapping_mod.is_field_enabled(field_mapping, "form.specifications"):
                 step = "filling specifications"
+                print(f"Info: Filling specifications for {row['SKU']}...")
                 _fill_specifications(
                     driver, row, By, WebDriverWait, TimeoutException,
                     field_mapping=field_mapping,
                 )
             if _field_mapping_mod.is_field_enabled(field_mapping, "form.prices"):
                 step = "filling wholesale bundle prices"
+                print(f"Info: Filling bundle prices for {row['SKU']}...")
                 _fill_bundle_prices(
                     driver, row, By, parts[2], WebDriverWait, TimeoutException
                 )
@@ -3114,6 +3163,8 @@ def _create_product(
                 )
             if _field_mapping_mod.is_field_enabled(field_mapping, "form.images"):
                 step = "uploading images"
+                if row.get("Images"):
+                    print(f"Info: Uploading product images ({len(_image_urls(row))}) for {row['SKU']}...")
                 _upload_product_images(
                     driver,
                     row,

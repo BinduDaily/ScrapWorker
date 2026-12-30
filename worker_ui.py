@@ -110,6 +110,7 @@ def save_uploaded_history(
     return history_path
 
 ENV_PATH = ROOT / ".env"
+USER_ENV_PATH = Path.home() / ".config" / "cn2bd-worker" / ".env"
 _ENV_FIELD_TO_KEY = {
     "base_url": "skybuy_base_url",
     "upload_url": "cn2bd_admin_url",
@@ -134,7 +135,7 @@ def _unquote_env_value(value: str) -> str:
 
 def _format_env_value(value: str) -> str:
     if any(ch in value for ch in ("\r", "\n", "\x00")):
-        raise ValueError("Environment values cannot contain newlines or null bytes.")
+        raise ValueError("Settings values cannot contain newlines or null bytes.")
     if value == "":
         return ""
     if any(ch.isspace() for ch in value) or any(ch in value for ch in ('#', '"', "'", "\\", "=")):
@@ -143,9 +144,36 @@ def _format_env_value(value: str) -> str:
     return value
 
 
+def _atomic_write_env(target: Path, payload: bytes) -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".env.", dir=str(target.parent))
+    try:
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+        os.chmod(target, 0o600)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return target
+
+
 def load_env_config(path: Path | None = None) -> dict[str, str]:
-    """Read supported connection fields from .env; missing entries return ''."""
-    env_path = Path(path) if path is not None else ENV_PATH
+    """Read supported connection fields from saved config; missing entries return ''."""
+    if path is not None:
+        env_path = Path(path)
+    elif ENV_PATH.exists():
+        env_path = ENV_PATH
+    elif USER_ENV_PATH.exists():
+        env_path = USER_ENV_PATH
+    else:
+        env_path = ENV_PATH
     raw_values: dict[str, str] = {}
     if env_path.exists():
         for raw_line in env_path.read_text(encoding="utf-8").splitlines():
@@ -165,7 +193,7 @@ def load_env_config(path: Path | None = None) -> dict[str, str]:
 
 
 def save_env_config(values: dict[str, str], path: Path | None = None) -> Path:
-    """Atomically save supported connection fields to .env with mode 0o600."""
+    """Create or atomically update saved connection settings (mode 0o600)."""
     env_path = Path(path) if path is not None else ENV_PATH
     updates: dict[str, str] = {}
     for field, env_key in _ENV_FIELD_TO_KEY.items():
@@ -177,9 +205,14 @@ def save_env_config(values: dict[str, str], path: Path | None = None) -> Path:
     if not updates:
         raise ValueError("No configuration values supplied.")
 
-    existing_lines: list[str] = []
-    if env_path.exists():
-        existing_lines = env_path.read_text(encoding="utf-8").splitlines()
+    read_source = env_path if env_path.exists() else (
+        USER_ENV_PATH if path is None and USER_ENV_PATH.exists() else None
+    )
+    existing_lines: list[str] = (
+        read_source.read_text(encoding="utf-8").splitlines()
+        if read_source is not None
+        else []
+    )
 
     written_keys: set[str] = set()
     new_lines: list[str] = []
@@ -198,23 +231,12 @@ def save_env_config(values: dict[str, str], path: Path | None = None) -> Path:
             new_lines.append(f"{key}={formatted}")
 
     payload = ("\n".join(new_lines) + "\n").encode("utf-8")
-    env_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".env.", dir=str(env_path.parent))
     try:
-        os.chmod(tmp_name, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, env_path)
-        os.chmod(env_path, 0o600)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-    return env_path
+        return _atomic_write_env(env_path, payload)
+    except PermissionError:
+        if path is not None:
+            raise
+        return _atomic_write_env(USER_ENV_PATH, payload)
 
 
 PAGE = """<!doctype html>
@@ -420,16 +442,16 @@ PAGE = """<!doctype html>
       <input id="keyword" type="text" required value="sneakers">
     </label>
     <label>CN2BD email
-      <small>Loaded from .env when set</small>
+      <small>Saved locally when set</small>
       <input id="username" type="text" autocomplete="off">
     </label>
     <label>CN2BD password
-      <small>Loaded from .env when set</small>
+      <small>Saved locally when set</small>
       <input id="password" type="password" autocomplete="off">
     </label>
     <div class="action-buttons" style="grid-column: 1 / -1; justify-content: flex-end; margin-top: 2px;">
-      <button id="load-env" class="secondary" type="button">Load from .env</button>
-      <button id="save-env" class="secondary" type="button">Save to .env</button>
+      <button id="load-env" class="secondary" type="button">Load saved</button>
+      <button id="save-env" class="secondary" type="button">Save settings</button>
     </div>
   </form>
   <section class="panel toolbar" aria-label="Workflow controls">
@@ -1290,7 +1312,7 @@ async function loadEnvConfig(showStatus = false) {
     if (data.keyword) byId("keyword").value = data.keyword;
     byId("username").value = data.username || "";
     byId("password").value = data.password || "";
-    if (showStatus) setMessage("Loaded configuration from .env.");
+    if (showStatus) setMessage("Loaded saved connection settings.");
   } catch (error) {
     if (showStatus) setMessage(error.message);
   }
@@ -1308,7 +1330,7 @@ async function saveEnvConfig() {
         password: byId("password").value
       })
     });
-    setMessage("Saved configuration to .env.");
+    setMessage("Connection settings saved.");
   } catch (error) { setMessage(error.message); }
 }
 byId("load-env").addEventListener("click", () => loadEnvConfig(true));

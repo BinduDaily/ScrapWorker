@@ -321,7 +321,7 @@ class WorkerDesktopTests(unittest.TestCase):
         with patch("worker_ui.save_env_config") as save_mock:
             self.window._save_env_config()
         save_mock.assert_called_once_with(loaded)
-        self.assertIn("Saved configuration to .env", self.window._message_text.get())
+        self.assertIn("Connection settings saved.", self.window._message_text.get())
 
     def test_load_env_config_clears_missing_credentials(self) -> None:
         self.window.username.set("old@example.com")
@@ -339,6 +339,52 @@ class WorkerDesktopTests(unittest.TestCase):
             self.window._load_env_config(show_message=True)
         self.assertEqual(self.window.username.get(), "")
         self.assertEqual(self.window.password.get(), "")
+
+    def test_save_env_config_creates_updates_and_falls_back_on_readonly(self) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root_env = Path(tmp) / "app" / ".env"
+            user_env = Path(tmp) / "home" / ".config" / "cn2bd-worker" / ".env"
+            # 1. Creates missing .env with 0o600 permissions.
+            self.assertFalse(root_env.exists())
+            with (
+                patch.object(worker_ui, "ENV_PATH", root_env),
+                patch.object(worker_ui, "USER_ENV_PATH", user_env),
+            ):
+                saved_path = worker_ui.save_env_config(
+                    {
+                        "base_url": "https://skybuybd.com",
+                        "upload_url": "https://cn2bd.com/owner",
+                        "keyword": "shoes",
+                        "username": "u@example.com",
+                        "password": "pw1",
+                    }
+                )
+                self.assertEqual(saved_path, root_env)
+                self.assertTrue(root_env.exists())
+                self.assertEqual(os.stat(root_env).st_mode & 0o777, 0o600)
+                # 2. Updates existing values in place.
+                worker_ui.save_env_config({"keyword": "boots", "password": "pw2"})
+                content = root_env.read_text(encoding="utf-8")
+                self.assertIn("skybuy_keyword=boots", content)
+                self.assertIn("cn2bd_user_password=pw2", content)
+                self.assertIn("cn2bd_user_email=u@example.com", content)
+
+            # 3. Falls back to USER_ENV_PATH when app install dir is read-only.
+            with (
+                patch.object(worker_ui, "ENV_PATH", Path(tmp) / "readonly" / ".env"),
+                patch.object(worker_ui, "USER_ENV_PATH", user_env),
+                patch.object(
+                    worker_ui,
+                    "_atomic_write_env",
+                    side_effect=[PermissionError("read-only"), user_env],
+                ),
+            ):
+                target = worker_ui.save_env_config({"keyword": "hats"})
+                self.assertEqual(target, user_env)
 
     def test_original_sku_mode_toggles_controls_and_allows_upload_with_matrix_error(self) -> None:
         self.window._sku_settings_error = "broken matrix"
@@ -395,9 +441,15 @@ class WorkerDesktopTests(unittest.TestCase):
 
         self.window._toggle_connection_panel()
         self.assertFalse(self.window._connection_expanded.get())
-        self.assertEqual(self.window._connection_toggle_btn.cget("text"), "Show")
+        self.assertIn("▸", self.window._connection_toggle_btn.cget("text"))
         self.window._toggle_connection_panel()
         self.assertTrue(self.window._connection_expanded.get())
+        self.assertIn("▾", self.window._connection_toggle_btn.cget("text"))
+        # Sidebar drawer toggles cleanly like VS Code
+        self.window._toggle_sidebar()
+        self.assertFalse(self.window._sidebar_visible.get())
+        self.window._toggle_sidebar()
+        self.assertTrue(self.window._sidebar_visible.get())
 
     def test_theme_toggle_switches_light_and_dark_mode(self) -> None:
         self.assertEqual(self.window._theme_name, "light")
@@ -539,16 +591,22 @@ class WorkerDesktopTests(unittest.TestCase):
         self.assertFalse(defaults["include_seller_in_specs"])
         self.assertFalse(defaults["include_seller_ratings_in_specs"])
 
-        # Select & toggle a mapping row and override its source field.
-        self.window._mapping_table.selection_set("form.barcode")
+        # Select & toggle a connection row, change transform, and add a one-to-many link.
+        self.window._mapping_table.selection_set("Barcode=>form.barcode")
         self.window._on_mapping_row_selected()
         self.window._mapping_row_enabled.set(False)
-        self.window._mapping_row_source.set("GTIN")
+        self.window._mapping_row_transform.set("text")
         self.window._apply_mapping_row()
+        self.window.add_field_connection("Product Name", "form.meta_title", transform="text")
 
         updated = self.window._collect_field_mapping()
         self.assertFalse(updated["fields"]["form.barcode"]["enabled"])
-        self.assertEqual(updated["fields"]["form.barcode"]["source"], "GTIN")
+        self.assertTrue(
+            any(
+                c["source"] == "Product Name" and c["destination"] == "form.meta_title" and c["transform"] == "text"
+                for c in updated["connections"]
+            )
+        )
 
         # Verify _start_upload forwards the collected field_mapping to controller.
         self.window.map_shop_name.set("Factory Direct")
@@ -561,7 +619,40 @@ class WorkerDesktopTests(unittest.TestCase):
         self.assertEqual(passed["shop_name"], "Factory Direct")
         self.assertEqual(passed["shop_code"], "FD01")
         self.assertFalse(passed["fields"]["form.barcode"]["enabled"])
-        self.assertEqual(passed["fields"]["form.barcode"]["source"], "GTIN")
+        self.assertTrue(any(c["destination"] == "form.meta_title" and c["source"] == "Product Name" for c in passed["connections"]))
+
+    def test_step_cubes_eta_and_stall_diagnostics(self) -> None:
+        self.controller._state = "running"
+        self.controller._started_at = time.time() - 20.0
+        self.controller._progress = {
+            "phase": "upload",
+            "current": 0,
+            "total": 2,
+            "message": "Uploaded product image 3/5 for PRD-999.",
+        }
+        self.controller._append_log("Checking CN2BD SKU: PRD-999")
+        self.controller._append_log("Using existing CN2BD shop: China (SKY).")
+        self.controller._append_log("Info: Syncing 340 variant(s) via Livewire for PRD-999...")
+        self.controller._append_log("Warning: CN2BD has no supported variant price field")
+        self.controller._append_log("Uploaded product image 3/5 for PRD-999.")
+        self.window._refresh()
+
+        self.assertEqual(self.window._cube_states[0], "success")
+        self.assertEqual(self.window._cube_states[1], "success")
+        self.assertEqual(self.window._cube_states[6], "warning")
+        self.assertEqual(self.window._sub_step_label.get(), "Step 8/9")
+        self.assertEqual(self.window._sub_task_text.get(), "Img 3/5")
+        self.assertTrue(self.window._eta_text.get().startswith("ETA "))
+        self.assertIsNotNone(self.window._step_cube_canvas)
+        self.assertEqual(len(self.window._step_cube_canvas.find_all()), 9)
+
+        # Simulate a 20s stall on step 8 -> emits verbose developer diagnostic once.
+        self.window._last_activity_at = time.monotonic() - 20.0
+        self.window._stall_warned_level = 0
+        self.window._refresh()
+        log_text = self.window.logs.get("1.0", "end")
+        self.assertIn("[STALL 20s] PRD-999 stuck at Step 8/9 (Img)", log_text)
+        self.assertIn("Waiting 20s on Img", self.window._sub_progress_text.get())
 
 
 if __name__ == "__main__":

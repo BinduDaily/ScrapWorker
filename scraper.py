@@ -729,6 +729,11 @@ def fetch_product_details(
                                 description_markup
                             )
                             details["description_images"] = description_images
+                            related_offers = extract_related_offer_ids(
+                                description_markup
+                            )
+                            if related_offers:
+                                details["related_offers"] = related_offers
                             if not details.get("images"):
                                 details["images"] = list(description_images)
             return details
@@ -845,11 +850,54 @@ def _extract_description_payload(payload: dict[str, Any]) -> str:
     return ""
 
 
+_SDMAP_WIDGET_RE = re.compile(
+    r'\{\s*"styleType"\s*:\s*"[^"]*"[^{}]*?"usemap"\s*:\s*"_sdmap_[^"]*"[^{}]*\}|'
+    r'\{\s*"usemap"\s*:\s*"_sdmap_[^"]*"[^{}]*?"styleType"\s*:\s*"[^"]*"[^{}]*\}|'
+    r'\{[^{}]*?"styleType"\s*:\s*"offer-type-[^"]*"[^{}]*\}',
+    flags=re.IGNORECASE | re.DOTALL,
+)
+
+
+def extract_related_offer_ids(markup: str) -> list[str]:
+    """Extract unique 1688/SkyBuy cross-sell offer IDs from embedded sdmap JSON widgets."""
+    if not markup or "styleType" not in markup:
+        return []
+    offer_ids: list[str] = []
+    seen: set[str] = set()
+    for match in _SDMAP_WIDGET_RE.finditer(markup):
+        raw_blob = html.unescape(match.group(0))
+        try:
+            data = json.loads(raw_blob)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        raw_items = data.get("items")
+        if isinstance(raw_items, str):
+            tokens = [tok.strip() for tok in raw_items.split(",")]
+        elif isinstance(raw_items, list):
+            tokens = [str(tok).strip() for tok in raw_items]
+        else:
+            tokens = []
+        for token in tokens:
+            if token and token.isdigit() and token not in seen:
+                seen.add(token)
+                offer_ids.append(token)
+    return offer_ids
+
+
+def _strip_sdmap_widgets(text: str) -> str:
+    """Remove embedded 1688 offer-widget JSON strings from visible description text."""
+    if not text or "styleType" not in text:
+        return text
+    return _SDMAP_WIDGET_RE.sub("", text)
+
+
 def parse_description_markup(markup: str) -> tuple[str, list[str]]:
     """Extract readable description text and images from source HTML."""
     parser = ProductPageParser()
     parser.feed(markup)
-    ignored_tags = {"script", "style", "template", "svg", "noscript"}
+    ignored_tags = {"script", "style", "template", "svg", "noscript", "map", "area"}
     block_tags = {
         "article", "blockquote", "br", "caption", "div", "footer", "h1", "h2",
         "h3", "h4", "header", "hr", "li", "ol", "p", "section", "table",
@@ -867,14 +915,14 @@ def parse_description_markup(markup: str) -> tuple[str, list[str]]:
                 stripped = child.strip().lower()
                 if stripped in {"null", "undefined"}:
                     continue
-                text_parts.append(child)
+                text_parts.append(_strip_sdmap_widgets(child))
             else:
                 collect(child)
         if node.tag in block_tags:
             text_parts.append(" ")
 
     collect(parser.root)
-    text = re.sub(r"\s+", " ", "".join(text_parts)).strip(" \t\r\n|")
+    text = re.sub(r"\s+", " ", _strip_sdmap_widgets("".join(text_parts))).strip(" \t\r\n|")
     text = re.sub(r"^[\\|/.\s]+$", "", text).strip()
     if text.lower() in {"null", "undefined"}:
         text = ""
@@ -906,7 +954,7 @@ def sanitize_description_html(markup: str) -> str:
     }
     void_tags = {"br", "hr", "img"}
     blocked_tags = {
-        "embed", "form", "iframe", "noscript", "object", "script", "style",
+        "area", "embed", "form", "iframe", "map", "noscript", "object", "script", "style",
         "svg", "template",
     }
     allowed_attributes = {"alt", "height", "href", "src", "title", "width"}
@@ -974,7 +1022,9 @@ def sanitize_description_html(markup: str) -> str:
     def render(node: HtmlNode) -> None:
         for child in node.children:
             if isinstance(child, str):
-                output.append(html.escape(child, quote=False))
+                cleaned = _strip_sdmap_widgets(child)
+                if cleaned:
+                    output.append(html.escape(cleaned, quote=False))
                 continue
             tag = child.tag.lower()
             if tag in blocked_tags:

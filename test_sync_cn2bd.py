@@ -3398,9 +3398,10 @@ class SyncTests(unittest.TestCase):
         payload = captured["payload"]
         self.assertEqual(len(payload), 340)
         self.assertEqual(payload["v-1"]["sku"], "V-0")
+        self.assertEqual(payload["v-1"]["unit_price_bdt"], 250.0)
         self.assertEqual(payload["v-1"]["stock_qty"], 5)
         self.assertIsNone(payload["v-1"]["approx_weight_kg"])
-        self.assertIn("skipped variant prices for 340 variant(s)", out.getvalue())
+        self.assertIn("340 with unit_price_bdt", out.getvalue())
 
 
 if __name__ == "__main__":

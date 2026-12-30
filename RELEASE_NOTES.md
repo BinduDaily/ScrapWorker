@@ -1,9 +1,20 @@
 # Release Notes & Patch History — Scrapy - the scrapper
 
 - **Product:** Scrapy - the scrapper
-- **Latest Version:** `1.0.4`
+- **Latest Version:** `1.0.5`
 - **Release Date:** `30 December 2026`
 - **Copyright:** `© 2026 Fintech Point`
+
+---
+
+## v1.0.5 — 30 December 2026 (Patch)
+- **VS Code-style Desktop Shell:** slim top bar with search, collapsible sidebar, `▾ CONNECTION` drawer under Settings, and full-height work area.
+- **Generic Side-by-Side Field Mapper:** named profiles, Export/Import JSON, configurable Source/Destination routes, live `Fetch fields`, interactive `tk.Canvas` links, one-to-many mappings, and transform rules.
+- **Step-Cube Progress Bar, ETA & Stall Diagnostics:** `Overall` + ETA, `Step x/9` + 9-cube single-row Git-style status strip, step timings, and 15s/35s/65s stuck-step watchdog diagnostics.
+- **User-Friendly Connection Settings:** auto-creates config (`0o600`) with read-only fallback to `~/.config/cn2bd-worker/.env`; removes `.env` jargon from UI.
+- **Description hygiene:** strips `_sdmap_` widget JSON and ignores `<map>`/`<area>`; adds `extract_related_offer_ids()`.
+- **Variant Price Upload Fix (`unit_price_bdt`):** `_variant_livewire_payload()` now uploads `unit_price_bdt` (`Variant Price (BDT)`) directly to CN2BD instead of omitting it.
+- **Rebuilt package:** `scrapy-the-scrapper_1.0.5_all.deb` (supersedes `1.0.4`).
 
 ---
 
